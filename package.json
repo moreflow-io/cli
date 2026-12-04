@@ -1,0 +1,51 @@
+{
+  "name": "@moreflow/cli",
+  "version": "0.1.0",
+  "description": "Command line client for the Moreflow operations API: find, describe and call any operation from a shell.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moreflow-io/cli.git"
+  },
+  "homepage": "https://github.com/moreflow-io/cli#readme",
+  "bugs": {
+    "url": "https://github.com/moreflow-io/cli/issues"
+  },
+  "keywords": [
+    "moreflow",
+    "cli",
+    "api",
+    "agents"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "bin": {
+    "moreflow": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "rm -rf dist && esbuild src/bin.ts --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=dist/bin.js && chmod +x dist/bin.js",
+    "typecheck": "node ../../scripts/tsc-toolchain.mjs --singleThreaded --noEmit",
+    "test": "vitest run",
+    "prepublishOnly": "bun run build && bun run test"
+  },
+  "dependencies": {
+    "@moreflow/api": "^0.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
