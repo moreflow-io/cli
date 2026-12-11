@@ -1,81 +1,20 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { runCli } from './cli';
-import type { CliIo } from './io';
-
-type Responder = (request: Request, body: unknown) => Response | Promise<Response>;
-/** What the person's browser does with the authorization URL: the query it sends back to the loopback listener. */
-type Browser = (authorizationUrl: URL) => Record<string, string>;
-
-function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
-}
-
-function harness(
-  respond: Responder,
-  setup: { env?: Record<string, string>; stdin?: string; files?: Record<string, string>; typedSecret?: string; browser?: Browser } = {}
-) {
-  const files = new Map(Object.entries(setup.files ?? {}));
-  const out: string[] = [];
-  const err: string[] = [];
-  const requests: Array<{ request: Request; body: unknown }> = [];
-  const opened: string[] = [];
-  let deliverCallback: (query: URLSearchParams) => void = () => undefined;
-  let listenerClosed = false;
-  const io: CliIo = {
-    env: { MOREFLOW_API_TOKEN: 'fixture-token', MOREFLOW_API_BASE_URL: 'http://localhost:4010', ...setup.env },
-    fetch: async (input, init) => {
-      const request = new Request(input, init);
-      const text = await request.clone().text();
-      const body: unknown = request.headers.get('content-type')?.includes('json')
-        ? JSON.parse(text)
-        : Object.fromEntries(new URLSearchParams(text));
-      requests.push({ request, body });
-      return respond(request, body);
-    },
-    out: (line) => out.push(line),
-    err: (line) => {
-      err.push(line);
-      // The CLI announces the authorization URL on stderr; the person's browser follows it.
-      const notice = JSON.parse(line) as { notice?: { code?: string }; url?: string };
-      if (notice.notice?.code === 'OAUTH_AUTHORIZE' && notice.url && setup.browser) {
-        deliverCallback(new URLSearchParams(setup.browser(new URL(notice.url))));
-      }
-    },
-    readStdin: async () => setup.stdin ?? '',
-    readFile: async (path) => {
-      const content = files.get(path);
-      if (content === undefined) throw new Error(`ENOENT: ${path}`);
-      return content;
-    },
-    writePrivateFile: async (path, content) => void files.set(path, content),
-    withFileLock: (_path, action) => action(),
-    openBrowser: async (url) => void opened.push(url),
-    listenForCallback: async () => ({
-      redirectUri: 'http://127.0.0.1:50123/callback',
-      received: new Promise<URLSearchParams>((resolve) => {
-        deliverCallback = resolve;
-      }),
-      close: async () => {
-        listenerClosed = true;
-      }
-    }),
-    homeDir: '/home/tester',
-    platform: 'linux',
-    stdinIsTerminal: setup.typedSecret !== undefined,
-    promptSecret: async () => setup.typedSecret ?? ''
-  };
-  return {
-    files,
-    opened,
-    listenerClosed: () => listenerClosed,
-    out,
-    err,
-    requests,
-    run: (...argv: string[]) => runCli(argv, io, '1.2.3'),
-    errorLine: () => JSON.parse(err.at(-1) ?? 'null') as Record<string, any>
-  };
-}
+import { type Browser, harness, harnessStart, json, type Responder } from './cli-harness.test-support';
+import {
+  apiTokenCaller,
+  approvalFixture,
+  clientsModule,
+  dealsModule,
+  describeContractFixture,
+  findPageFixture,
+  fixtureApprovalId,
+  modulesPageFixture,
+  oauthGrantCaller
+} from './meta-operation-fixtures.test-support';
+import { OperationsApi } from './operations-api';
+import { PromptCancelledError } from './secret-prompt';
+import { exitCodes } from './io';
 
 describe('moreflow call', () => {
   it('posts the JSON input to the operation and prints the bare response', async () => {
@@ -124,7 +63,7 @@ describe('moreflow call', () => {
     const cli = harness(() => json({}));
     expect(await cli.run('call', 'x.y', input)).toBe(2);
     expect(cli.requests).toEqual([]);
-    expect(cli.errorLine()).toMatchObject({ error: { code: 'CLI_USAGE' }, next: 'moreflow call --help' });
+    expect(cli.errorLine()).toMatchObject({ type: 'error', error: { code: 'CLI_USAGE', category: 'INVALID_ARGUMENT' }, next: 'moreflow call --help' });
     expect(cli.errorLine().error.message).toContain(message);
   });
 
@@ -165,15 +104,13 @@ describe('moreflow call', () => {
     ]);
   });
 
-  it('gives every page request of --all its own idempotency key', async () => {
+  it('sends the page requests of --all as reads, without an idempotency key', async () => {
     const cli = harness((_request, body) =>
       json({ items: [{ n: 1 }], nextCursor: (body as { cursor?: string }).cursor ? null : 'p2' })
     );
     await cli.run('call', 'clients.list', '--all');
     const keys = cli.requests.map(({ request }) => request.headers.get('idempotency-key'));
-    expect(keys).toHaveLength(2);
-    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/u);
-    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys).toEqual([null, null]);
   });
 
   it('stops --all at --max-items without fetching further pages', async () => {
@@ -181,6 +118,17 @@ describe('moreflow call', () => {
     expect(await cli.run('call', 'clients.list', '--all', '--max-items', '3')).toBe(0);
     expect(cli.out).toEqual(['{"n":1}', '{"n":2}', '{"n":1}']);
     expect(cli.requests).toHaveLength(2);
+  });
+
+  it('fails --all on a repeating cursor instead of looping forever', async () => {
+    const cli = harness(() => json({ items: [{ n: 1 }], nextCursor: 'same' }));
+    expect(await cli.run('call', 'clients.list', '--all')).toBe(1);
+    expect(cli.out).toEqual(['{"n":1}', '{"n":1}']);
+    expect(cli.requests).toHaveLength(2);
+    expect(cli.errorLine().error).toMatchObject({
+      code: 'INVALID_RESPONSE',
+      message: 'The clients.list cursor repeated; refusing to loop forever.'
+    });
   });
 
   it('refuses --all for an operation that does not return pages', async () => {
@@ -193,12 +141,87 @@ describe('moreflow call', () => {
     const cli = harness(() => json({ ok: true }, 200, { Deprecation: '@1767225600', Sunset: 'Thu, 01 Jan 2027 00:00:00 GMT' }));
     expect(await cli.run('call', 'old.thing.get')).toBe(0);
     expect(cli.out).toEqual(['{"ok":true}']);
-    expect(cli.errorLine()).toMatchObject({ notice: { code: 'OPERATION_DEPRECATED' }, next: 'moreflow describe old.thing.get' });
+    expect(cli.errorLine()).toEqual({
+      type: 'notice',
+      code: 'OPERATION_DEPRECATED',
+      message: 'old.thing.get is deprecated and stops working on Thu, 01 Jan 2027 00:00:00 GMT.',
+      next: 'moreflow describe old.thing.get'
+    });
+  });
+
+  it('repeats the explicit target flags in the deprecation next command', async () => {
+    const cli = harness(() => json({ ok: true }, 200, { Deprecation: '@1767225600' }));
+    expect(
+      await cli.run('call', 'old.thing.get', '--account', '0b7d9c3e-8b0f-4ec0-94c5-7f6e8d9c0b1a', '--base-url', 'http://localhost:4010')
+    ).toBe(0);
+    expect(cli.errorLine()).toMatchObject({
+      type: 'notice',
+      next: "moreflow describe old.thing.get --account '0b7d9c3e-8b0f-4ec0-94c5-7f6e8d9c0b1a' --base-url 'http://localhost:4010'"
+    });
+  });
+
+  it('prints no deprecation notice for a current operation', async () => {
+    const cli = harness(() => json({ ok: true }, 200, { 'X-Request-Id': 'req-1' }));
+    expect(await cli.run('call', 'current.thing.get')).toBe(0);
+    expect(cli.err).toEqual([]);
+  });
+
+  it('keeps the response metadata of concurrent calls apart', async () => {
+    let releaseSlow: () => void = () => undefined;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const cli = harness(async (request) => {
+      if (request.url.endsWith('/slow.get')) {
+        await slowGate;
+        return json({ slow: true }, 200, { 'X-Request-Id': 'req-slow', Deprecation: '@1767225600' });
+      }
+      return json({ fast: true }, 200, { 'X-Request-Id': 'req-fast' });
+    });
+    const api = new OperationsApi(
+      cli.io,
+      { baseUrl: 'http://localhost:4010', token: 'fixture-token', profile: undefined, tokenSource: 'environment' },
+      { cliVersion: '1.2.3' }
+    );
+
+    const slow = api.call('slow.get', {});
+    const fast = await api.call('fast.get', {});
+    releaseSlow();
+
+    expect(fast).toMatchObject({ body: { fast: true }, metadata: { requestId: 'req-fast', deprecation: undefined } });
+    expect(await slow).toMatchObject({ body: { slow: true }, metadata: { requestId: 'req-slow', deprecation: '@1767225600' } });
   });
 });
 
 describe('failures', () => {
   const apiError = (error: Record<string, unknown>, status: number) => () => json({ error }, status);
+
+  it('sends X-Moreflow-Account-Id from --account, falling back to MOREFLOW_ACCOUNT_ID', async () => {
+    const account = '7d6f1c1e-3b0a-4d8e-9a51-2f4c8b1e6a90';
+    const fromFlag = harness(() => json({}), { env: { MOREFLOW_ACCOUNT_ID: 'from-env' } });
+    await fromFlag.run('call', 'clients.list', '--account', account);
+    expect(fromFlag.requests[0]?.request.headers.get('x-moreflow-account-id')).toBe(account);
+    const fromEnv = harness(() => json({}), { env: { MOREFLOW_ACCOUNT_ID: account } });
+    await fromEnv.run('modules');
+    expect(fromEnv.requests[0]?.request.headers.get('x-moreflow-account-id')).toBe(account);
+    const none = harness(() => json({}));
+    await none.run('call', 'clients.list');
+    expect(none.requests[0]?.request.headers.has('x-moreflow-account-id')).toBe(false);
+  });
+
+  it('turns error.nextAction into the hint when no recovery operation exists', async () => {
+    const error = {
+      code: 'FORBIDDEN',
+      category: 'PERMISSION_DENIED',
+      message: 'Integration token does not include the requested operation scope.',
+      recovery: null,
+      nextAction: { kind: 'reauthorize', instruction: 'Reissue the token with clients:write.', requiredScopes: ['clients:write'] }
+    };
+    const cli = harness(apiError(error, 403));
+    expect(await cli.run('call', 'clients.create', '{}')).toBe(4);
+    expect(cli.errorLine()).toMatchObject({ error, hint: 'Reissue the token with clients:write.' });
+    expect(cli.errorLine().next).toBeUndefined();
+  });
 
   it('prints the API error unchanged with the command its recovery names', async () => {
     const error = {
@@ -213,6 +236,7 @@ describe('failures', () => {
 
     expect(cli.out).toEqual([]);
     expect(cli.errorLine()).toEqual({
+      type: 'error',
       error,
       operationId: 'invoices.send',
       status: 422,
@@ -242,6 +266,45 @@ describe('failures', () => {
   ])('exits with the code of category %s', async (category, status, exitCode) => {
     const cli = harness(apiError({ code: 'SOME_CODE', category, message: 'x' }, status));
     expect(await cli.run('call', 'x.y', '--max-retries', '0')).toBe(exitCode);
+  });
+
+  it('reports every failure as one type:error line whose error carries a valid category', async () => {
+    const cli = harness(apiError({ code: 'NOT_FOUND', category: 'NOT_FOUND', message: 'No such client.' }, 404));
+    expect(await cli.run('call', 'clients.get', '{"id":"c1"}')).toBe(5);
+    expect(cli.err).toHaveLength(1);
+    expect(cli.errorLine()).toMatchObject({ type: 'error', operationId: 'clients.get', error: { code: 'NOT_FOUND', category: 'NOT_FOUND' } });
+  });
+
+  it('gives a usage error the INVALID_ARGUMENT category and exit code 2', async () => {
+    const cli = harness(() => json({}));
+    expect(await cli.run('call')).toBe(2);
+    expect(cli.errorLine()).toEqual({
+      type: 'error',
+      error: { code: 'CLI_USAGE', category: 'INVALID_ARGUMENT', message: expect.any(String) },
+      next: 'moreflow call --help'
+    });
+  });
+
+  it('gives an unexpected failure the INTERNAL category and exit code 1', async () => {
+    const cli = harness(() => json({}), { typedSecret: '' });
+    cli.io.promptSecret = async () => {
+      throw new Error('Boom.');
+    };
+    expect(await cli.run('auth', 'login', '--with-token')).toBe(1);
+    expect(cli.errorLine()).toEqual({ type: 'error', error: { code: 'CLI_INTERNAL', category: 'INTERNAL', message: 'Boom.' } });
+  });
+
+  it('reports a cancelled secret prompt as CLI_CANCELLED with the ABORTED category exit code', async () => {
+    const cli = harness(() => json({}), { typedSecret: '' });
+    cli.io.promptSecret = async () => {
+      throw new PromptCancelledError();
+    };
+    expect(await cli.run('auth', 'login', '--with-token')).toBe(exitCodes.conflict);
+    expect(cli.errorLine()).toEqual({
+      type: 'error',
+      error: { code: 'CLI_CANCELLED', category: 'ABORTED', message: 'The prompt was cancelled; nothing was sent.' }
+    });
+    expect(cli.requests).toHaveLength(0);
   });
 
   it('never turns a confirmation refusal into a ready-to-run command', async () => {
@@ -276,6 +339,115 @@ describe('failures', () => {
     expect(cli.errorLine().hint).toContain('--idempotency-key k1 --approval-token tok-1');
   });
 
+  describe('--wait-for-approval', () => {
+    const approvalId = fixtureApprovalId;
+    const refusal = json(
+      {
+        error: {
+          code: 'CONFIRMATION_REQUIRED',
+          category: 'FAILED_PRECONDITION',
+          message: 'Approval required.',
+          details: { approvalId, approvalToken: 'tok-1', reviewUrl: `https://app.moreflow.io/approvals/${approvalId}` }
+        }
+      },
+      409
+    );
+    const approvalStatus = (status: 'pending' | 'approved' | 'rejected' | 'expired') => json(approvalFixture(status));
+    function scripted(statuses: Array<'pending' | 'approved' | 'rejected' | 'expired'>) {
+      let polls = 0;
+      return harness((request) => {
+        if (request.url.endsWith('/operations/agent.approvals.get')) return approvalStatus(statuses[Math.min(polls++, statuses.length - 1)] ?? 'pending');
+        return request.headers.get('x-moreflow-agent-approval') === 'tok-1' ? json({ deleted: true }) : refusal.clone();
+      });
+    }
+    const operationCalls = (cli: ReturnType<typeof harness>) =>
+      cli.requests.filter(({ request }) => request.url.endsWith('/operations/clients.delete'));
+
+    it('waits for the approval and runs the approved retry once with the same key', async () => {
+      const cli = scripted(['pending', 'approved']);
+
+      expect(await cli.run('call', 'clients.delete', '{"id":"c1"}', '--wait-for-approval', '--idempotency-key', 'k1')).toBe(0);
+
+      expect(cli.out).toEqual(['{"deleted":true}']);
+      const writes = operationCalls(cli);
+      expect(writes).toHaveLength(2);
+      expect(writes.map(({ request }) => request.headers.get('idempotency-key'))).toEqual(['k1', 'k1']);
+      expect(writes[1]?.request.headers.get('x-moreflow-agent-approval')).toBe('tok-1');
+      expect(cli.requests.filter(({ request }) => request.url.endsWith('/operations/agent.approvals.get')).map(({ body }) => body)).toEqual([
+        { approvalId },
+        { approvalId }
+      ]);
+    });
+
+    it.each([
+      ['rejected', 'APPROVAL_REJECTED', 'PERMISSION_DENIED', 4],
+      ['expired', 'APPROVAL_EXPIRED', 'FAILED_PRECONDITION', 7]
+    ] as const)('stops without a retry when the approval is %s', async (status, code, category, exitCode) => {
+      const cli = scripted([status]);
+
+      expect(await cli.run('call', 'clients.delete', '{"id":"c1"}', '--wait-for-approval')).toBe(exitCode);
+
+      expect(operationCalls(cli)).toHaveLength(1);
+      expect(cli.err.map((line) => JSON.parse(line).type)).toEqual(['notice', 'error']);
+      expect(JSON.parse(cli.err[0] ?? '')).toMatchObject({ type: 'notice', code: 'APPROVAL_WAITING', approvalId });
+      expect(cli.errorLine()).toMatchObject({
+        type: 'error',
+        operationId: 'clients.delete',
+        idempotencyKey: expect.any(String),
+        error: {
+          code,
+          category,
+          details: { approvalId, approvalToken: 'tok-1', reviewUrl: `https://app.moreflow.io/approvals/${approvalId}` }
+        }
+      });
+      expect(cli.errorLine().hint).toBeUndefined();
+    });
+
+    it('times out after the approval timeout without a retry', async () => {
+      const cli = scripted(['pending']);
+
+      expect(
+        await cli.run(
+          'call',
+          'clients.delete',
+          '{"id":"c1"}',
+          '--wait-for-approval',
+          '--approval-timeout',
+          '30',
+          '--idempotency-key',
+          'k1',
+          '--account',
+          '0b7d9c3e-8b0f-4ec0-94c5-7f6e8d9c0b1a',
+          '--base-url',
+          'http://localhost:4010'
+        ),
+        cli.err.join('\n')
+      ).toBe(7);
+
+      expect(operationCalls(cli)).toHaveLength(1);
+      const resume = `moreflow call clients.delete '{"id":"c1"}' --account '0b7d9c3e-8b0f-4ec0-94c5-7f6e8d9c0b1a' --base-url 'http://localhost:4010' --idempotency-key k1`;
+      expect(cli.errorLine()).toEqual({
+        type: 'error',
+        operationId: 'clients.delete',
+        idempotencyKey: 'k1',
+        error: {
+          code: 'APPROVAL_WAIT_TIMEOUT',
+          category: 'FAILED_PRECONDITION',
+          message: expect.stringContaining('within 30s'),
+          details: { approvalId, approvalToken: 'tok-1', reviewUrl: `https://app.moreflow.io/approvals/${approvalId}` }
+        },
+        hint: `To keep waiting on the same approval, run: ${resume} --wait-for-approval. Once it is approved, ${resume} --approval-token tok-1 runs it without a new approval.`
+      });
+    });
+
+    it('refuses --approval-timeout without --wait-for-approval and with --all', async () => {
+      const cli = harness(() => json({}));
+      expect(await cli.run('call', 'clients.delete', '{"id":"c1"}', '--approval-timeout', '30')).toBe(2);
+      expect(await cli.run('call', 'clients.list', '--all', '--wait-for-approval')).toBe(2);
+      expect(cli.requests).toHaveLength(0);
+    });
+  });
+
   it('retries a transient failure with the same idempotency key, then reports the key', async () => {
     const cli = harness(apiError({ code: 'INTERNAL_ERROR', category: 'UNAVAILABLE', message: 'Try again.' }, 503));
 
@@ -302,6 +474,14 @@ describe('failures', () => {
     expect(cli.errorLine().error).toMatchObject({ code: 'NETWORK_ERROR', category: 'UNAVAILABLE' });
   });
 
+  it('fails with INVALID_RESPONSE when a 2xx answer is not JSON', async () => {
+    const cli = harness(() => new Response('<html>login</html>', { status: 200, headers: { 'content-type': 'text/html' } }));
+    expect(await cli.run('call', 'clients.list', '--max-retries', '2')).toBe(1);
+    expect(cli.requests).toHaveLength(1);
+    expect(cli.out).toEqual([]);
+    expect(cli.errorLine()).toMatchObject({ error: { code: 'INVALID_RESPONSE', category: 'INTERNAL' }, status: 200 });
+  });
+
   it('never prints the token', async () => {
     const cli = harness(apiError({ code: 'AUTH_ERROR', category: 'UNAUTHENTICATED', message: 'Sign in.' }, 401), {
       env: { MOREFLOW_API_TOKEN: 'mfo_test_secretsecretsecret' }
@@ -313,7 +493,7 @@ describe('failures', () => {
 
 describe('discovery commands', () => {
   it('searches operations with find', async () => {
-    const page = { items: [{ id: 'invoices.send', name: 'Send invoice' }], nextCursor: null };
+    const page = findPageFixture(['invoices.send']);
     const cli = harness(() => json(page));
 
     expect(await cli.run('find', 'send', 'invoice', '--module', 'invoices', '--limit', '10')).toBe(0);
@@ -323,67 +503,73 @@ describe('discovery commands', () => {
     expect(JSON.parse(cli.out[0] ?? '')).toEqual(page);
   });
 
-  it('lists every module across pages', async () => {
+  it('streams every find result across pages with --all, from a --cursor', async () => {
+    const cli = harness((_request, body) =>
+      (body as { cursor?: string }).cursor === 'start'
+        ? json(findPageFixture(['clients.create', 'clients.get'], 'next'))
+        : json(findPageFixture(['clients.list']))
+    );
+    expect(await cli.run('find', '--module', 'clients', '--cursor', 'start', '--all')).toBe(0);
+    expect(cli.requests.map((entry) => entry.body)).toEqual([
+      { module: 'clients', cursor: 'start' },
+      { module: 'clients', cursor: 'next' }
+    ]);
+    expect(cli.out.map((line) => JSON.parse(line).id)).toEqual(['clients.create', 'clients.get', 'clients.list']);
+  });
+
+  it('stops find --all after --max-items', async () => {
+    const cli = harness(() => json(findPageFixture(['a.x', 'b.x', 'c.x'], 'next')));
+    expect(await cli.run('find', '--all', '--max-items', '2')).toBe(0);
+    expect(cli.out).toHaveLength(2);
+    expect(cli.requests).toHaveLength(1);
+  });
+
+  it('prints the modules page verbatim', async () => {
+    const page = modulesPageFixture([clientsModule]);
+    const cli = harness(() => json(page));
+    expect(await cli.run('modules')).toBe(0);
+    expect(cli.requests[0]?.request.url).toBe('http://localhost:4010/operations/operations.modules.list');
+    expect(cli.requests[0]?.body).toEqual({});
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual(page);
+  });
+
+  it('streams every module across pages with --all', async () => {
     const cli = harness((_request, body) =>
       (body as { cursor?: string }).cursor
-        ? json({ items: [{ id: 'deals' }], nextCursor: null })
-        : json({ items: [{ id: 'clients' }], nextCursor: 'next' })
+        ? json(modulesPageFixture([dealsModule]))
+        : json(modulesPageFixture([clientsModule], 'next'))
     );
-    expect(await cli.run('modules')).toBe(0);
-    expect(cli.out).toEqual(['{"modules":["clients","deals"]}']);
+    expect(await cli.run('modules', '--all', '--limit', '1')).toBe(0);
+    expect(cli.requests.map((entry) => entry.body)).toEqual([{ limit: 1 }, { limit: 1, cursor: 'next' }]);
+    expect(cli.out.map((line) => JSON.parse(line))).toEqual([clientsModule, dealsModule]);
   });
 
-  const contract = {
-    id: 'clients.create',
-    name: 'Create client',
-    summary: 'Creates a client.',
-    description: 'Creates one client in the account.',
-    kind: 'mutation',
-    stability: 'stable',
-    module: 'clients',
-    auth: { mode: 'integration_token', scopes: [] },
-    agent: { effect: 'local_reversible_write', confirmation: 'policy', reversibility: 'reversible', category: 'crm', discoveryKeywords: ['lead'] },
-    idempotency: { required: true, scope: 'tenant', replay: 'same_result' },
-    bundle: { id: 'clients:write', module: 'clients', access: 'write' },
-    requires: [],
-    sideEffects: ['creates a client'],
-    discovery: { summary: 'Creates a client.', level: 1, examples: [{ name: 'Minimal', input: { firstName: 'Ada' }, output: { id: 'c1' } }] },
-    inputSchema: { type: 'object', properties: { firstName: { type: 'string' } } },
-    outputSchema: { type: 'object', properties: { id: { type: 'string' } } },
-    errors: [{ category: 'INVALID_ARGUMENT', code: 'VALIDATION_ERROR', when: 'The input is invalid.', recovery: { operation: 'operations.discovery.get', args: { id: 'clients.create' } } }],
-    sharedSchemas: { operationFailure: {} }
-  };
+  it('fails modules --all on a repeating cursor instead of looping forever', async () => {
+    const cli = harness(() => json(modulesPageFixture([clientsModule], 'same')));
+    expect(await cli.run('modules', '--all')).not.toBe(0);
+    expect(cli.requests).toHaveLength(2);
+    expect(cli.errorLine().error.message).toContain('cursor repeated');
+  });
 
-  it('describes an operation compactly: what a caller needs, without the output schema', async () => {
+  const contract = describeContractFixture;
+
+  it('prints the level 1 contract verbatim', async () => {
     const cli = harness(() => json(contract));
-
     expect(await cli.run('describe', 'clients.create')).toBe(0);
-
     expect(cli.requests[0]?.body).toEqual({ id: 'clients.create' });
-    expect(JSON.parse(cli.out[0] ?? '')).toEqual({
-      id: 'clients.create',
-      name: 'Create client',
-      summary: 'Creates a client.',
-      description: 'Creates one client in the account.',
-      kind: 'mutation',
-      stability: 'stable',
-      effect: 'local_reversible_write',
-      confirmation: 'policy',
-      reversibility: 'reversible',
-      idempotencyKeyRequired: true,
-      bundle: { id: 'clients:write', module: 'clients', access: 'write' },
-      requires: [],
-      sideEffects: ['creates a client'],
-      input: { type: 'object', properties: { firstName: { type: 'string' } } },
-      examples: [{ name: 'Minimal', input: { firstName: 'Ada' } }],
-      errors: [{ code: 'VALIDATION_ERROR', when: 'The input is invalid.', recovery: { operation: 'operations.discovery.get', args: { id: 'clients.create' } } }]
-    });
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual(contract);
   });
 
-  it('returns the whole discovery document with --full and asks for relations with --related', async () => {
+  it('asks for level 2 with --related', async () => {
     const cli = harness(() => json(contract));
-    expect(await cli.run('describe', 'clients.create', '--full', '--related')).toBe(0);
+    expect(await cli.run('describe', 'clients.create', '--related')).toBe(0);
     expect(cli.requests[0]?.body).toEqual({ id: 'clients.create', level: 2 });
+  });
+
+  it('asks for level 2 with the output schema and platform errors with --full', async () => {
+    const cli = harness(() => json(contract));
+    expect(await cli.run('describe', 'clients.create', '--full')).toBe(0);
+    expect(cli.requests[0]?.body).toEqual({ id: 'clients.create', level: 2, include: ['output_schema', 'platform_errors'] });
     expect(JSON.parse(cli.out[0] ?? '')).toEqual(contract);
   });
 });
@@ -414,6 +600,8 @@ describe('command line', () => {
     [['call', 'x.y', '{}', '{}'], 'takes one input argument'],
     [['call', 'x.y', '--timeout-ms', 'soon'], '--timeout-ms must be an integer'],
     [['call', 'x.y', '--max-items', '5'], '--max-items applies only with --all'],
+    [['find', '--max-items', '5'], '--max-items applies only with --all'],
+    [['modules', 'extra'], 'moreflow modules takes no arguments'],
     [['call', 'x.y', '--all', '--confirm'], 'cannot be combined with write options']
   ])('refuses %j as a usage error', async (argv, message) => {
     const cli = harness(() => json({}));
@@ -464,7 +652,7 @@ describe('recovery with missing fields', () => {
 
 describe('token profiles', () => {
   const storePath = '/home/tester/.config/moreflow/config.json';
-  const caller = { credential: { kind: 'api_token', label: 'CI' }, account: { name: 'Acme Coaching' } };
+  const caller = apiTokenCaller;
   const noEnvironmentToken = { MOREFLOW_API_TOKEN: '', MOREFLOW_API_BASE_URL: '' };
   const store = (activeProfile: string | null, profiles: Record<string, { baseUrl: string; token: string }>) =>
     JSON.stringify({ version: 1, activeProfile, profiles });
@@ -472,11 +660,11 @@ describe('token profiles', () => {
   it('verifies a piped token against the API, then saves it as the active profile', async () => {
     const cli = harness(() => json(caller), { env: noEnvironmentToken, stdin: 'mfo_live_abcdefghij\n' });
 
-    expect(await cli.run('auth', 'login')).toBe(0);
+    expect(await cli.run('auth', 'login', '--with-token')).toBe(0);
 
     expect(cli.requests[0]?.request.url).toBe('https://api.moreflow.io/operations/operations.caller.get');
     expect(cli.requests[0]?.request.headers.get('authorization')).toBe('Bearer mfo_live_abcdefghij');
-    expect(JSON.parse(cli.out[0] ?? '')).toEqual({ profile: 'default', baseUrl: 'https://api.moreflow.io', caller });
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual({ profile: 'default', baseUrl: 'https://api.moreflow.io', account: null, caller });
     expect(JSON.parse(cli.files.get(storePath) ?? '')).toEqual({
       version: 1,
       activeProfile: 'default',
@@ -491,7 +679,7 @@ describe('token profiles', () => {
       files: { [storePath]: store('default', { default: { baseUrl: 'https://api.moreflow.io', token: 'mfo_live_abcdefghij' } }) }
     });
 
-    expect(await cli.run('auth', 'login', '--profile', 'dev', '--base-url', 'https://dev-api.moreflow.io/')).toBe(0);
+    expect(await cli.run('auth', 'login', '--with-token', '--profile', 'dev', '--base-url', 'https://dev-api.moreflow.io/')).toBe(0);
 
     const saved = JSON.parse(cli.files.get(storePath) ?? '') as { activeProfile: string; profiles: Record<string, unknown> };
     expect(saved.activeProfile).toBe('dev');
@@ -506,7 +694,7 @@ describe('token profiles', () => {
       env: noEnvironmentToken,
       stdin: 'mfo_live_abcdefghij'
     });
-    expect(await cli.run('auth', 'login')).toBe(3);
+    expect(await cli.run('auth', 'login', '--with-token')).toBe(3);
     expect(cli.files.has(storePath)).toBe(false);
   });
 
@@ -516,7 +704,7 @@ describe('token profiles', () => {
     ['no token', '   ', 'https://api.moreflow.io', 'No token was given']
   ])('refuses %s before any request', async (_name, token, baseUrl, message) => {
     const cli = harness(() => json(caller), { env: noEnvironmentToken, stdin: token });
-    expect(await cli.run('auth', 'login', '--base-url', baseUrl)).toBe(2);
+    expect(await cli.run('auth', 'login', '--with-token', '--base-url', baseUrl)).toBe(2);
     expect(cli.requests).toEqual([]);
     expect(cli.files.has(storePath)).toBe(false);
     expect(cli.errorLine().error.message).toContain(message);
@@ -542,6 +730,47 @@ describe('token profiles', () => {
       ['https://dev-api.moreflow.io/operations/clients.list', 'Bearer mfo_test_zyxwvutsrq']
     ]);
     expect(viaEnvironment.requests[0]?.request.url).toBe('https://dev-api.moreflow.io/operations/clients.list');
+  });
+
+  it('repeats --profile, --account and --base-url in the next and hint commands', async () => {
+    const cli = harness(
+      () =>
+        json(
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              category: 'INVALID_ARGUMENT',
+              message: 'Operation input is invalid.',
+              recovery: { operation: 'clients.create', args: { firstName: 'Ada' }, requiredFields: ['lastName'] }
+            }
+          },
+          400
+        ),
+      { env: noEnvironmentToken, files: twoProfiles }
+    );
+
+    expect(await cli.run('call', 'clients.create', '{"firstName":"Ada"}', '--profile', 'dev', '--account', '1c8e0d4f-9c1a-4fd1-a5d6-8a7f9e0d1c2b')).toBe(6);
+
+    const flags = `--profile 'dev' --account '1c8e0d4f-9c1a-4fd1-a5d6-8a7f9e0d1c2b'`;
+    expect(cli.errorLine()).toMatchObject({
+      type: 'error',
+      error: { code: 'VALIDATION_ERROR', category: 'INVALID_ARGUMENT' },
+      next: `moreflow call clients.create '{"firstName":"Ada"}' ${flags}`,
+      hint: `Add lastName to the input of the next command. moreflow describe clients.create ${flags} shows what each field takes.`
+    });
+  });
+
+  it('repeats the target flags in a confirmation hint', async () => {
+    const cli = harness(
+      () => json({ error: { code: 'CONFIRMATION_REQUIRED', category: 'FAILED_PRECONDITION', message: 'Confirm first.' } }, 409),
+      { env: noEnvironmentToken, files: twoProfiles }
+    );
+
+    expect(await cli.run('call', 'clients.delete', '{"id":"c1"}', '--profile', 'dev', '--base-url', 'https://dev-api.moreflow.io', '--idempotency-key', 'k1')).toBe(7);
+
+    expect(cli.errorLine().hint).toContain(
+      `moreflow call clients.delete '{"id":"c1"}' --profile 'dev' --base-url 'https://dev-api.moreflow.io' --idempotency-key k1 --confirm`
+    );
   });
 
   it('prefers MOREFLOW_API_TOKEN over the active profile, and --profile over both', async () => {
@@ -573,6 +802,7 @@ describe('token profiles', () => {
       profile: 'dev',
       tokenSource: 'profile',
       baseUrl: 'https://dev-api.moreflow.io',
+      targetAccount: null,
       caller
     });
   });
@@ -586,6 +816,7 @@ describe('token profiles', () => {
     expect(JSON.parse(cli.out[0] ?? '')).toEqual({
       activeProfile: 'default',
       environmentToken: false,
+      targetAccount: null,
       profiles: [
         { name: 'default', baseUrl: 'https://api.moreflow.io', kind: 'api_token', tokenPrefix: 'mfo_live_abc…' },
         { name: 'dev', baseUrl: 'https://dev-api.moreflow.io', kind: 'api_token', tokenPrefix: 'mfo_test_zyx…' }
@@ -627,7 +858,7 @@ describe('token profiles', () => {
 
   it('keeps profiles under XDG_CONFIG_HOME when it is set', async () => {
     const cli = harness(() => json(caller), { env: { ...noEnvironmentToken, XDG_CONFIG_HOME: '/xdg' }, stdin: 'mfo_live_abcdefghij' });
-    await cli.run('auth', 'login');
+    await cli.run('auth', 'login', '--with-token');
     expect([...cli.files.keys()]).toEqual(['/xdg/moreflow/config.json']);
   });
 });
@@ -636,27 +867,46 @@ describe('browser login', () => {
   const api = 'https://api.moreflow.io';
   const storePath = '/home/tester/.config/moreflow/config.json';
   const noEnvironmentToken = { MOREFLOW_API_TOKEN: '', MOREFLOW_API_BASE_URL: '' };
-  const caller = { kind: 'oauth_grant', account: { name: 'Acme Coaching' }, oauthGrant: { connectionId: 'conn-1' } };
+  const caller = oauthGrantCaller;
   const protectedResource = { resource: `${api}/mcp`, authorization_servers: [api] };
   const serverMetadata = {
     issuer: api,
     authorization_endpoint: `${api}/oauth2/authorize`,
+    device_authorization_endpoint: `${api}/oauth2/device_authorization`,
     token_endpoint: `${api}/oauth2/token`,
     registration_endpoint: `${api}/oauth2/register`,
     revocation_endpoint: `${api}/oauth2/revoke`,
+    grant_types_supported: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none', 'client_secret_basic'],
     scopes_supported: ['clients:read', 'clients:write', 'offline_access']
   };
 
   /** A minimal authorization server and API behind the CLI's fetch. */
-  function server(overrides: { token?: (body: Record<string, string>) => Response; metadata?: Record<string, unknown> } = {}): Responder {
+  function server(
+    overrides: {
+      token?: (body: Record<string, string>) => Response;
+      metadata?: Record<string, unknown>;
+      device?: Record<string, unknown>;
+    } = {}
+  ): Responder {
     let rotation = 0;
     return (request, body) => {
       const path = new URL(request.url).pathname;
       if (path === '/.well-known/oauth-protected-resource') return json(protectedResource);
       if (path === '/.well-known/oauth-authorization-server') return json({ ...serverMetadata, ...overrides.metadata });
       if (path === '/oauth2/register') return json({ client_id: 'cli-client-1' }, 201);
+      if (path === '/oauth2/device_authorization') {
+        return json({
+          device_code: 'device-code-1',
+          user_code: 'BCDF-GHJK',
+          verification_uri: 'https://app.moreflow.io/oauth2/device',
+          verification_uri_complete: 'https://app.moreflow.io/oauth2/device?user_code=BCDF-GHJK',
+          expires_in: 900,
+          interval: 5,
+          ...overrides.device
+        });
+      }
       if (path === '/oauth2/token') {
         if (overrides.token) return overrides.token(body as Record<string, string>);
         rotation += 1;
@@ -694,7 +944,7 @@ describe('browser login', () => {
   it('registers a public native client, authorizes with PKCE on the loopback port and saves the login', async () => {
     const cli = harness(server(), { env: noEnvironmentToken, browser: approve });
 
-    expect(await cli.run('auth', 'login', '--oauth')).toBe(0);
+    expect(await cli.run('auth', 'login')).toBe(0);
 
     expect(requestTo(cli, '/oauth2/register')[0]?.body).toMatchObject({
       client_name: 'Moreflow CLI',
@@ -725,20 +975,132 @@ describe('browser login', () => {
       authorization.searchParams.get('code_challenge')
     );
     expect(requestTo(cli, '/operations/operations.caller.get')[0]?.request.headers.get('authorization')).toBe('Bearer mfo_oauth_access1');
-    expect(JSON.parse(cli.out[0] ?? '')).toEqual({ profile: 'default', baseUrl: api, caller });
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual({ profile: 'default', baseUrl: api, account: null, caller });
     expect((JSON.parse(cli.files.get(storePath) ?? '') as { profiles: Record<string, unknown> }).profiles.default).toMatchObject({
       baseUrl: api,
-      oauth: { issuer: api, oauthClientId: 'cli-client-1', accessToken: 'mfo_oauth_access1', refreshToken: 'refresh1' }
+      oauth: { grant: 'authorization_code', issuer: api, oauthClientId: 'cli-client-1', accessToken: 'mfo_oauth_access1', refreshToken: 'refresh1' }
     });
     expect(cli.listenerClosed()).toBe(true);
     expect(cli.out.join('\n')).not.toContain('mfo_oauth_access1');
   });
 
-  it('prints the URL without opening a browser with --no-browser', async () => {
-    const cli = harness(server(), { env: noEnvironmentToken, browser: approve });
-    expect(await cli.run('auth', 'login', '--oauth', '--no-browser')).toBe(0);
+  it('signs in with RFC 8628 device authorization with --no-browser, without a browser or loopback listener', async () => {
+    let polls = 0;
+    const cli = harness(
+      server({
+        token: (body) => {
+          expect(body).toEqual({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+            client_id: 'cli-client-1',
+            device_code: 'device-code-1'
+          });
+          polls += 1;
+          if (polls === 1) return json({ error: 'authorization_pending', error_description: 'Still waiting.' }, 400);
+          if (polls === 2) return json({ error: 'slow_down', error_description: 'Back off.' }, 400);
+          return json({
+            access_token: 'mfo_oauth_device1',
+            refresh_token: 'refresh_device1',
+            expires_in: 3600,
+            token_type: 'Bearer',
+            scope: 'clients:read offline_access'
+          });
+        }
+      }),
+      { env: noEnvironmentToken }
+    );
+    cli.io.listenForCallback = () => Promise.reject(new Error('device login must not bind a loopback port'));
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(0);
     expect(cli.opened).toEqual([]);
-    expect(JSON.parse(cli.err[0] ?? '')).toMatchObject({ notice: { code: 'OAUTH_AUTHORIZE' }, url: expect.stringContaining('/oauth2/authorize?') });
+    expect(requestTo(cli, '/oauth2/register')[0]?.body).toEqual({
+      client_name: 'Moreflow CLI',
+      software_id: '@moreflow/cli',
+      software_version: '1.2.3',
+      token_endpoint_auth_method: 'none',
+      application_type: 'native',
+      grant_types: ['urn:ietf:params:oauth:grant-type:device_code', 'refresh_token']
+    });
+    expect(requestTo(cli, '/oauth2/device_authorization')[0]?.body).toEqual({
+      client_id: 'cli-client-1',
+      scope: 'clients:read clients:write offline_access',
+      resource: `${api}/mcp`
+    });
+    expect(JSON.parse(cli.err[0] ?? '')).toMatchObject({
+      type: 'notice',
+      code: 'OAUTH_DEVICE_AUTHORIZE',
+      userCode: 'BCDF-GHJK',
+      verificationUri: 'https://app.moreflow.io/oauth2/device',
+      verificationUriComplete: 'https://app.moreflow.io/oauth2/device?user_code=BCDF-GHJK',
+      expiresIn: 900
+    });
+    expect(cli.sleeps).toEqual([5_000, 5_000, 10_000]);
+    expect(requestTo(cli, '/operations/operations.caller.get')[0]?.request.headers.get('authorization')).toBe('Bearer mfo_oauth_device1');
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual({ profile: 'default', baseUrl: api, account: null, caller });
+    expect(cli.out.join('\n')).not.toContain('mfo_oauth_device1');
+  });
+
+  it('keeps polling the device login through a dropped connection and lists it as a device_code login', async () => {
+    let polls = 0;
+    const cli = harness(
+      server({
+        token: () => {
+          polls += 1;
+          if (polls <= 2) throw new TypeError('fetch failed');
+          return json({ access_token: 'mfo_oauth_device1', refresh_token: 'refresh_device1', expires_in: 3600, scope: 'clients:read offline_access' });
+        }
+      }),
+      { env: noEnvironmentToken }
+    );
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(0);
+    expect(polls).toBe(3);
+    expect((JSON.parse(cli.files.get(storePath) ?? '') as { profiles: Record<string, unknown> }).profiles.default).toMatchObject({
+      oauth: { grant: 'device_code', accessToken: 'mfo_oauth_device1' }
+    });
+    expect(await cli.run('auth', 'status')).toBe(0);
+    expect(JSON.parse(cli.out[1] ?? '').profiles).toEqual([{ name: 'default', baseUrl: api, kind: 'device_code' }]);
+  });
+
+  it('stops polling a device login whose code expired while the connection was down', async () => {
+    const cli = harness(
+      server({
+        token: () => {
+          throw new TypeError('fetch failed');
+        }
+      }),
+      { env: noEnvironmentToken }
+    );
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(3);
+    expect(cli.errorLine().error.code).toBe('OAUTH_EXPIRED_TOKEN');
+    expect(cli.files.has(storePath)).toBe(false);
+  });
+
+  it.each([
+    [{ verification_uri: 'javascript:alert(1)' }, 'verification_uri that is not an http(s) URL'],
+    [{ verification_uri_complete: 'file:///etc/passwd' }, 'verification_uri_complete that is not an http(s) URL'],
+    [{ verification_uri: 'not a url' }, 'verification_uri that is not a URL']
+  ])('refuses a device authorization with %j', async (device, message) => {
+    const cli = harness(server({ device }), { env: noEnvironmentToken });
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(3);
+    expect(cli.errorLine().error).toMatchObject({ code: 'OAUTH_DEVICE_AUTHORIZATION_FAILED' });
+    expect(cli.errorLine().error.message).toContain(message);
+    expect(cli.err.join('\n')).not.toContain('OAUTH_DEVICE_AUTHORIZE"');
+    expect(requestTo(cli, '/oauth2/token')).toEqual([]);
+  });
+
+  it.each([
+    ['access_denied', 'OAUTH_ACCESS_DENIED'],
+    ['expired_token', 'OAUTH_EXPIRED_TOKEN']
+  ])('stops the device login on %s without saving a profile', async (error, code) => {
+    const cli = harness(server({ token: () => json({ error, error_description: 'No.' }, 400) }), { env: noEnvironmentToken });
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(3);
+    expect(cli.errorLine().error.code).toBe(code);
+    expect(cli.files.has(storePath)).toBe(false);
+  });
+
+  it('refuses the device login when the server does not offer the device grant', async () => {
+    const cli = harness(server({ metadata: { device_authorization_endpoint: undefined } }), { env: noEnvironmentToken });
+    expect(await cli.run('auth', 'login', '--no-browser')).toBe(3);
+    expect(cli.errorLine().error.code).toBe('OAUTH_UNSUPPORTED_GRANT_TYPE');
+    expect(requestTo(cli, '/oauth2/register')).toEqual([]);
   });
 
   it.each([
@@ -747,31 +1109,43 @@ describe('browser login', () => {
     ['a refused consent', (url: URL) => ({ error: 'access_denied', error_description: 'The user denied the request.', state: url.searchParams.get('state') ?? '' }), 'OAUTH_ACCESS_DENIED']
   ] as Array<[string, Browser, string]>)('saves nothing after %s', async (_name, browser, code) => {
     const cli = harness(server(), { env: noEnvironmentToken, browser });
-    expect(await cli.run('auth', 'login', '--oauth')).toBe(3);
-    expect(cli.errorLine().error.code).toBe(code);
+    expect(await cli.run('auth', 'login')).toBe(3);
+    expect(cli.errorLine()).toMatchObject({ type: 'error', error: { code, category: 'UNAUTHENTICATED' } });
     expect(requestTo(cli, '/oauth2/token')).toEqual([]);
     expect(cli.files.has(storePath)).toBe(false);
     expect(cli.listenerClosed()).toBe(true);
   });
 
+  it('reports an unreachable authorization server as OAUTH_NETWORK_ERROR and unavailable', async () => {
+    const cli = harness(
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      { env: noEnvironmentToken, browser: approve }
+    );
+    expect(await cli.run('auth', 'login')).toBe(10);
+    expect(cli.err).toHaveLength(1);
+    expect(cli.errorLine()).toMatchObject({ type: 'error', error: { code: 'OAUTH_NETWORK_ERROR', category: 'UNAVAILABLE' } });
+  });
+
   it('refuses a server whose login is not the API itself or lacks PKCE', async () => {
     const foreign = harness(server({ metadata: { token_endpoint: 'https://evil.example/token' } }), { env: noEnvironmentToken, browser: approve });
-    expect(await foreign.run('auth', 'login', '--oauth')).toBe(3);
+    expect(await foreign.run('auth', 'login')).toBe(3);
     expect(foreign.errorLine().error.message).toContain('is not on the issuer');
     const noPkce = harness(server({ metadata: { code_challenge_methods_supported: ['plain'] } }), { env: noEnvironmentToken, browser: approve });
-    expect(await noPkce.run('auth', 'login', '--oauth')).toBe(3);
+    expect(await noPkce.run('auth', 'login')).toBe(3);
     expect(requestTo(noPkce, '/oauth2/register')).toEqual([]);
   });
 
   it('calls with the saved access token while it is fresh', async () => {
-    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(Date.now() + 30 * 60_000) } });
+    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(harnessStart + 30 * 60_000) } });
     expect(await cli.run('call', 'clients.list')).toBe(0);
     expect(requestTo(cli, '/oauth2/token')).toEqual([]);
     expect(requestTo(cli, '/operations/clients.list')[0]?.request.headers.get('authorization')).toBe('Bearer mfo_oauth_saved');
   });
 
   it('rotates an expiring login before the call and saves both new tokens', async () => {
-    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(Date.now() + 5_000) } });
+    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(harnessStart + 5_000) } });
 
     expect(await cli.run('call', 'clients.list')).toBe(0);
 
@@ -779,31 +1153,60 @@ describe('browser login', () => {
     expect(requestTo(cli, '/operations/clients.list')[0]?.request.headers.get('authorization')).toBe('Bearer mfo_oauth_access1');
     const saved = JSON.parse(cli.files.get(storePath) ?? '') as { profiles: { default: { oauth: Record<string, unknown> } } };
     expect(saved.profiles.default.oauth).toMatchObject({ accessToken: 'mfo_oauth_access1', refreshToken: 'refresh1', oauthClientId: 'cli-client-1' });
-    expect(saved.profiles.default.oauth.expiresAt as number).toBeGreaterThan(Date.now() + 50 * 60_000);
+    expect(saved.profiles.default.oauth.expiresAt as number).toBeGreaterThan(harnessStart + 50 * 60_000);
+  });
+
+  it('refreshes an access token that expires between pages of --all, then reuses it', async () => {
+    const start = harnessStart;
+    const api = server();
+    const cli = harness(
+      (request, body) => {
+        if (new URL(request.url).pathname !== '/operations/clients.list') return api(request, body);
+        const cursor = (body as { cursor?: string }).cursor;
+        if (cursor === undefined) {
+          // The saved token passes the 60 s margin for page 1 and is past it before page 2.
+          cli.setClock(start + 10_000);
+          return json({ items: [{ n: 1 }], nextCursor: 'p2' });
+        }
+        return json({ items: [{ n: cursor === 'p2' ? 2 : 3 }], nextCursor: cursor === 'p2' ? 'p3' : null });
+      },
+      { env: noEnvironmentToken, files: { [storePath]: savedLogin(start + 65_000) } }
+    );
+
+    expect(await cli.run('call', 'clients.list', '--all')).toBe(0);
+
+    expect(cli.out).toEqual(['{"n":1}', '{"n":2}', '{"n":3}']);
+    expect(requestTo(cli, '/operations/clients.list').map(({ request }) => request.headers.get('authorization'))).toEqual([
+      'Bearer mfo_oauth_saved',
+      'Bearer mfo_oauth_access1',
+      'Bearer mfo_oauth_access1'
+    ]);
+    expect(requestTo(cli, '/oauth2/token')).toHaveLength(1);
   });
 
   it('asks for a new login when the refresh token is no longer accepted, without calling the API', async () => {
     const cli = harness(
       server({ token: () => json({ error: 'invalid_grant', error_description: 'invalid refresh token' }, 400) }),
-      { env: noEnvironmentToken, files: { [storePath]: savedLogin(Date.now() - 1_000) } }
+      { env: noEnvironmentToken, files: { [storePath]: savedLogin(harnessStart - 1_000) } }
     );
     expect(await cli.run('call', 'clients.list')).toBe(3);
     expect(cli.errorLine().error).toEqual({
       code: 'OAUTH_LOGIN_REQUIRED',
-      message: 'The login of profile default has expired or was revoked. Run moreflow auth login --oauth --profile default.'
+      category: 'UNAUTHENTICATED',
+      message: 'The login of profile default has expired or was revoked. Run moreflow auth login --profile default.'
     });
     expect(requestTo(cli, '/operations/clients.list')).toEqual([]);
   });
 
   it('never sends a browser login to another API', async () => {
-    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(Date.now() + 30 * 60_000) } });
+    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(harnessStart + 30 * 60_000) } });
     expect(await cli.run('call', 'clients.list', '--base-url', 'https://dev-api.moreflow.io')).toBe(2);
     expect(cli.requests).toEqual([]);
     expect(cli.errorLine().error.message).toContain('is a browser login at https://api.moreflow.io');
   });
 
   it('ends the grant on the server at logout and lists the login without tokens', async () => {
-    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(Date.now() + 30 * 60_000) } });
+    const cli = harness(server(), { env: noEnvironmentToken, files: { [storePath]: savedLogin(harnessStart + 30 * 60_000) } });
 
     expect(await cli.run('auth', 'status')).toBe(0);
     expect(JSON.parse(cli.out[0] ?? '').profiles).toEqual([{ name: 'default', baseUrl: api, kind: 'browser_login' }]);
@@ -816,12 +1219,189 @@ describe('browser login', () => {
   });
 
   it.each([
-    [['auth', 'status', '--oauth'], '--oauth and --no-browser apply to moreflow auth login only'],
-    [['auth', 'login', '--no-browser'], '--no-browser applies only with --oauth'],
-    [['call', 'clients.list', '--oauth'], 'moreflow call does not take --oauth']
+    [['auth', 'status', '--no-browser'], 'moreflow auth status does not take --no-browser'],
+    [['auth', 'use', 'default', '--with-token'], 'moreflow auth use does not take --with-token'],
+    [['auth', 'login', '--with-token', '--no-browser'], 'Pass one of them'],
+    [['auth', 'login', '--oauth'], "Unknown option '--oauth'"],
+    [['call', 'clients.list', '--with-token'], 'moreflow call does not take --with-token']
   ])('refuses %j as a usage error', async (argv, message) => {
     const cli = harness(server(), { env: noEnvironmentToken });
     expect(await cli.run(...argv)).toBe(2);
     expect(cli.errorLine().error.message).toContain(message);
+  });
+});
+
+describe('sandbox trial', () => {
+  const storePath = '/home/tester/.config/moreflow/config.json';
+  const api = 'https://dev-api.moreflow.io';
+  const noEnvironmentToken = { MOREFLOW_API_TOKEN: '', MOREFLOW_API_BASE_URL: '' };
+  const sandbox = {
+    kind: 'agent_trial',
+    sandboxAccountId: 'acc-trial',
+    accountSlug: 'trial-abc',
+    locale: 'de',
+    expiresAt: '2026-12-06T11:00:00.000Z',
+    idleExpiresAt: '2026-12-06T10:00:00.000Z',
+    mcpUrl: `${api}/mcp`,
+    platformMcpUrl: `${api}/platform/mcp`,
+    signupUrl: 'https://dev.moreflow.io/signup'
+  };
+  const trial = {
+    sandboxAccountId: 'acc-trial',
+    accountSlug: 'trial-abc',
+    locale: 'de',
+    kind: 'agent_trial',
+    expiresAt: sandbox.expiresAt,
+    idleExpiresAt: sandbox.idleExpiresAt,
+    apiToken: 'mfo_test_trialsecret123',
+    tokenPrefix: 'mfo_test_tri',
+    mcpUrl: sandbox.mcpUrl,
+    platformMcpUrl: sandbox.platformMcpUrl,
+    apiBaseUrl: api,
+    upgrade: { platformMcpUrl: sandbox.platformMcpUrl, signupCheckoutTool: 'moreflow_start_signup_checkout', signupUrl: sandbox.signupUrl },
+    limits: { hardTtlSeconds: 7200, idleTtlSeconds: 3600, aiSpendMicroEuros: 0, mutationsLimit: 1600 }
+  };
+  const live = { baseUrl: 'https://api.moreflow.io', token: 'mfo_live_abcdefghij' };
+  const files = (activeProfile: string, profiles: Record<string, unknown>) => ({
+    [storePath]: JSON.stringify({ version: 1, activeProfile, profiles })
+  });
+  const withTrial = files('sandbox', { default: live, sandbox: { baseUrl: api, token: trial.apiToken, sandbox } });
+
+  it('creates a trial anonymously, saves it as the active sandbox profile and never prints the token', async () => {
+    const cli = harness(() => json(trial), { env: noEnvironmentToken, files: files('default', { default: live }) });
+
+    expect(await cli.run('sandbox', 'start', '--locale', 'de', '--base-url', api)).toBe(0);
+
+    const [{ request, body }] = cli.requests as [{ request: Request; body: unknown }];
+    expect(request.url).toBe(`${api}/operations/sandbox.agentTrial.create`);
+    expect(request.headers.get('authorization')).toBeNull();
+    expect(body).toEqual({ locale: 'de' });
+    expect(JSON.parse(cli.files.get(storePath) ?? '')).toEqual({
+      version: 1,
+      activeProfile: 'sandbox',
+      profiles: { default: live, sandbox: { baseUrl: api, token: trial.apiToken, sandbox } }
+    });
+    const printed = JSON.parse(cli.out[0] ?? '');
+    expect(printed).toMatchObject({
+      profile: 'sandbox',
+      tokenPrefix: 'mfo_test_tri',
+      sandbox: { mode: 'sandbox', kind: 'agent_trial', accountSlug: 'trial-abc', expired: false, upgrade: { signupCheckoutTool: 'moreflow_start_signup_checkout' } }
+    });
+    expect(printed.notes.join(' ')).toContain('EUR 0');
+    expect(printed.notes.join(' ')).toContain(`The trial token is saved in profile sandbox and never printed`);
+    expect(printed.notes.join(' ')).toContain(storePath);
+    expect(cli.out.join('\n')).not.toContain('trialsecret');
+  });
+
+  it('defaults to en and honours --profile', async () => {
+    const cli = harness(() => json({ ...trial, locale: 'en' }), { env: noEnvironmentToken });
+    expect(await cli.run('sandbox', 'start', '--profile', 'try1', '--base-url', api)).toBe(0);
+    expect(cli.requests[0]?.body).toEqual({ locale: 'en' });
+    expect(JSON.parse(cli.files.get(storePath) ?? '').activeProfile).toBe('try1');
+  });
+
+  it('never overwrites a live profile with a trial', async () => {
+    const cli = harness(() => json(trial), { env: noEnvironmentToken, files: files('default', { default: live }) });
+    expect(await cli.run('sandbox', 'start', '--profile', 'default', '--base-url', api)).toBe(2);
+    expect(cli.requests).toEqual([]);
+  });
+
+  it('shows the trial of the active profile without a request', async () => {
+    const cli = harness(() => json({}), { env: noEnvironmentToken, files: withTrial });
+    expect(await cli.run('sandbox', 'status')).toBe(0);
+    expect(cli.requests).toEqual([]);
+    expect(JSON.parse(cli.out[0] ?? '')).toMatchObject({ profile: 'sandbox', active: true, baseUrl: api, sandbox: { ...sandbox, expired: false } });
+  });
+
+  it('reports a trial past its hard expiry as expired', async () => {
+    const cli = harness(() => json({}), { env: noEnvironmentToken, files: withTrial });
+    await cli.io.sleep(2 * 60 * 60 * 1000);
+    await cli.run('sandbox', 'status');
+    expect(JSON.parse(cli.out[0] ?? '').sandbox.expired).toBe(true);
+  });
+
+  it('never reports a trial expired before its hard expiry: calls slide the idle expiry on the server', async () => {
+    const cli = harness(() => json({ account: { name: 'Trial' } }), { env: noEnvironmentToken, files: withTrial });
+    await cli.io.sleep(90 * 60 * 1000);
+    await cli.run('sandbox', 'status');
+    expect(JSON.parse(cli.out[0] ?? '').sandbox).toMatchObject({ idleExpiresAt: sandbox.idleExpiresAt, expired: false });
+    await cli.run('whoami');
+    expect(JSON.parse(cli.out[1] ?? '').sandbox.expired).toBe(false);
+  });
+
+  it('ends the trial with its own token and an idempotency key, then forgets it', async () => {
+    const cli = harness(() => json({}), { env: noEnvironmentToken, files: withTrial });
+
+    expect(await cli.run('sandbox', 'end')).toBe(0);
+
+    const [{ request, body }] = cli.requests as [{ request: Request; body: unknown }];
+    expect(request.url).toBe(`${api}/operations/sandbox.agentTrial.delete`);
+    expect(request.headers.get('authorization')).toBe(`Bearer ${trial.apiToken}`);
+    expect(request.headers.get('idempotency-key')).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(body).toEqual({ confirm: true });
+    expect(JSON.parse(cli.out[0] ?? '')).toEqual({
+      removedProfile: 'sandbox',
+      sandboxAccountId: 'acc-trial',
+      ended: true,
+      alreadyEnded: false,
+      activeProfile: null
+    });
+    expect(JSON.parse(cli.files.get(storePath) ?? '')).toEqual({ version: 1, activeProfile: null, profiles: { default: live } });
+  });
+
+  it.each([401, 404])('forgets a trial the server answers %i for', async (status) => {
+    const cli = harness(
+      () => json({ error: { code: 'GONE', category: status === 401 ? 'UNAUTHENTICATED' : 'NOT_FOUND', message: 'Gone.' } }, status),
+      { env: noEnvironmentToken, files: withTrial }
+    );
+    expect(await cli.run('sandbox', 'end')).toBe(0);
+    expect(JSON.parse(cli.out[0] ?? '')).toMatchObject({ removedProfile: 'sandbox', alreadyEnded: true });
+    expect(JSON.parse(cli.files.get(storePath) ?? '').profiles).toEqual({ default: live });
+  });
+
+  it('keeps the profile when ending fails for another reason', async () => {
+    const cli = harness(() => json({ error: { code: 'BOOM', category: 'INTERNAL', message: 'Boom.' } }, 500), {
+      env: noEnvironmentToken,
+      files: withTrial
+    });
+    expect(await cli.run('sandbox', 'end', '--max-retries', '0')).not.toBe(0);
+    expect(cli.files.get(storePath)).toBe(withTrial[storePath]);
+  });
+
+  it.each([
+    [['sandbox', 'end', '--profile', 'default'], 'is not a sandbox trial'],
+    [['sandbox', 'status', '--profile', 'default'], 'is not a sandbox trial'],
+    [['sandbox', 'end', '--profile', 'nope'], 'There is no profile nope'],
+    [['sandbox'], 'Use moreflow sandbox start, status or end'],
+    [['sandbox', 'start', '--locale', 'fr'], '--locale must be de or en'],
+    [['sandbox', 'status', '--locale', 'de'], '--locale applies to moreflow sandbox start only'],
+    [['sandbox', 'end', '--base-url', api], '--base-url applies to moreflow sandbox start only'],
+    [['sandbox', 'status', '--account', 'acc-1'], 'moreflow sandbox does not take --account'],
+    [['sandbox', 'start', '--account', 'acc-1'], 'moreflow sandbox does not take --account'],
+    [['call', 'x.y', '--locale', 'de'], 'does not take --locale']
+  ])('refuses %j before any request', async (argv, message) => {
+    const cli = harness(() => json({}), { env: noEnvironmentToken, files: withTrial });
+    expect(await cli.run(...argv)).toBe(2);
+    expect(cli.requests).toEqual([]);
+    expect(cli.files.get(storePath)).toBe(withTrial[storePath]);
+    expect(cli.errorLine().error.message).toContain(message);
+  });
+
+  it('marks the trial profile in auth status and whoami', async () => {
+    const cli = harness(() => json({ account: { name: 'Trial' } }), { env: noEnvironmentToken, files: withTrial });
+
+    await cli.run('auth', 'status');
+    const { profiles } = JSON.parse(cli.out[0] ?? '') as { profiles: Array<Record<string, unknown>> };
+    expect(profiles[0]).not.toHaveProperty('sandbox');
+    expect(profiles[1]).toMatchObject({ name: 'sandbox', kind: 'api_token', sandbox: { mode: 'sandbox', kind: 'agent_trial', disposable: true } });
+
+    await cli.run('whoami');
+    expect(JSON.parse(cli.out[1] ?? '')).toMatchObject({
+      profile: 'sandbox',
+      sandbox: { kind: 'agent_trial', expiresAt: sandbox.expiresAt, signupUrl: sandbox.signupUrl },
+      caller: { account: { name: 'Trial' } }
+    });
+    await cli.run('whoami', '--profile', 'default');
+    expect(JSON.parse(cli.out[2] ?? '')).not.toHaveProperty('sandbox');
   });
 });

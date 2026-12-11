@@ -1,8 +1,12 @@
 import type { CliIo } from './io.js';
 import { CliUsageError } from './usage-error.js';
 
-/** A browser login: the registered client, where to refresh, and the current tokens. */
+/** How an OAuth login was granted: the browser's authorization code or RFC 8628 device code. */
+export type OAuthLoginGrant = 'authorization_code' | 'device_code';
+
+/** An OAuth login: how it was granted, the registered client, where to refresh, and the current tokens. */
 export type OAuthCredential = {
+  grant: OAuthLoginGrant;
   issuer: string;
   oauthClientId: string;
   tokenEndpoint: string;
@@ -14,8 +18,35 @@ export type OAuthCredential = {
   scope: string;
 };
 
-/** One saved connection: where to call, with either a static API token or a browser login. */
-export type Profile = { baseUrl: string; token: string } | { baseUrl: string; oauth: OAuthCredential };
+/** What `moreflow sandbox start` records about a disposable agent trial workspace. */
+export type SandboxProfileMetadata = {
+  kind: 'agent_trial';
+  sandboxAccountId: string;
+  accountSlug: string;
+  locale: 'de' | 'en';
+  /** ISO time at which the trial ends regardless of activity. */
+  expiresAt: string;
+  /** ISO time at which the trial ends without activity, as of creation; every call slides it on the server. */
+  idleExpiresAt: string;
+  mcpUrl: string;
+  platformMcpUrl?: string;
+  signupUrl?: string;
+};
+
+/** A saved static API token; `sandbox` marks the token of a disposable agent trial. */
+export type TokenProfile = {
+  baseUrl: string;
+  token: string;
+  sandbox?: SandboxProfileMetadata;
+  /** The default target account (`X-Moreflow-Account-Id`) of this profile's commands. */
+  account?: string;
+};
+
+/**
+ * One saved connection: where to call, with either a static API token or a
+ * browser login, and optionally the client account its commands act in.
+ */
+export type Profile = TokenProfile | { baseUrl: string; oauth: OAuthCredential; account?: string };
 
 export type ProfileStore = {
   activeProfile: string | undefined;
@@ -53,7 +84,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function oauthCredential(value: unknown): OAuthCredential | undefined {
   if (!isRecord(value)) return undefined;
-  const { issuer, oauthClientId, tokenEndpoint, revocationEndpoint, accessToken, refreshToken, expiresAt, scope } = value;
+  const { grant, issuer, oauthClientId, tokenEndpoint, revocationEndpoint, accessToken, refreshToken, expiresAt, scope } = value;
   if (
     typeof issuer !== 'string' ||
     typeof oauthClientId !== 'string' ||
@@ -65,6 +96,8 @@ function oauthCredential(value: unknown): OAuthCredential | undefined {
     return undefined;
   }
   return {
+    // Logins saved before the grant was recorded came from the browser, the only grant the CLI had then.
+    grant: grant === 'device_code' ? 'device_code' : 'authorization_code',
     issuer,
     oauthClientId,
     tokenEndpoint,
@@ -74,6 +107,38 @@ function oauthCredential(value: unknown): OAuthCredential | undefined {
     expiresAt,
     scope: typeof scope === 'string' ? scope : ''
   };
+}
+
+function sandboxMetadata(value: unknown): SandboxProfileMetadata | undefined {
+  if (!isRecord(value)) return undefined;
+  const { kind, sandboxAccountId, accountSlug, locale, expiresAt, idleExpiresAt, mcpUrl, platformMcpUrl, signupUrl } = value;
+  if (
+    kind !== 'agent_trial' ||
+    typeof sandboxAccountId !== 'string' ||
+    typeof accountSlug !== 'string' ||
+    (locale !== 'de' && locale !== 'en') ||
+    typeof expiresAt !== 'string' ||
+    typeof idleExpiresAt !== 'string' ||
+    typeof mcpUrl !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    kind,
+    sandboxAccountId,
+    accountSlug,
+    locale,
+    expiresAt,
+    idleExpiresAt,
+    mcpUrl,
+    ...(typeof platformMcpUrl === 'string' ? { platformMcpUrl } : {}),
+    ...(typeof signupUrl === 'string' ? { signupUrl } : {})
+  };
+}
+
+/** The sandbox metadata of a profile, or undefined for a live credential. */
+export function sandboxOf(profile: Profile | undefined): SandboxProfileMetadata | undefined {
+  return profile !== undefined && 'token' in profile ? profile.sandbox : undefined;
 }
 
 function parseStore(text: string, path: string): ProfileStore {
@@ -87,9 +152,13 @@ function parseStore(text: string, path: string): ProfileStore {
   if (isRecord(value) && isRecord(value.profiles)) {
     for (const [name, entry] of Object.entries(value.profiles)) {
       if (!isRecord(entry) || typeof entry.baseUrl !== 'string') continue;
+      const account = typeof entry.account === 'string' && entry.account.trim() !== '' ? { account: entry.account.trim() } : {};
       const oauth = oauthCredential(entry.oauth);
-      if (oauth !== undefined) profiles[name] = { baseUrl: entry.baseUrl, oauth };
-      else if (typeof entry.token === 'string') profiles[name] = { baseUrl: entry.baseUrl, token: entry.token };
+      if (oauth !== undefined) profiles[name] = { baseUrl: entry.baseUrl, oauth, ...account };
+      else if (typeof entry.token === 'string') {
+        const sandbox = sandboxMetadata(entry.sandbox);
+        profiles[name] = { baseUrl: entry.baseUrl, token: entry.token, ...account, ...(sandbox !== undefined ? { sandbox } : {}) };
+      }
     }
   }
   const active = isRecord(value) && typeof value.activeProfile === 'string' ? value.activeProfile : undefined;

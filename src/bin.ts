@@ -9,6 +9,7 @@ import { runCli } from './cli.js';
 import { withFileLock } from './file-lock.js';
 import { listenForCallback } from './loopback-listener.js';
 import { promptSecret } from './secret-prompt.js';
+import { formatStderrEvent } from './stderr-events.js';
 
 /** Read from the installed package, so a release never has to rebuild the binary for its version. */
 function packageVersion(): string {
@@ -38,7 +39,7 @@ process.exitCode = await runCli(
     env: process.env,
     fetch: globalThis.fetch,
     out: (line) => void process.stdout.write(`${line}\n`),
-    err: (line) => void process.stderr.write(`${line}\n`),
+    err: (event) => void process.stderr.write(`${formatStderrEvent(event)}\n`),
     readStdin: () => text(process.stdin),
     readFile: (path) => readFile(path, 'utf8'),
     writePrivateFile,
@@ -48,7 +49,9 @@ process.exitCode = await runCli(
     homeDir: homedir(),
     platform: process.platform,
     stdinIsTerminal: process.stdin.isTTY === true,
-    promptSecret
+    promptSecret: (question) => promptSecret(question),
+    now: Date.now,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   },
   packageVersion()
 );

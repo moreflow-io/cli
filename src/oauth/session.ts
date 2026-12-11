@@ -5,8 +5,8 @@ import { OAuthError, refreshTokens } from './authorization-server.js';
 /** Refresh this long before the access token expires, so a call never starts with a token about to lapse. */
 const refreshMarginMs = 60_000;
 
-function isFresh(credential: OAuthCredential): boolean {
-  return credential.expiresAt - Date.now() > refreshMarginMs;
+function isFresh(io: CliIo, credential: OAuthCredential): boolean {
+  return credential.expiresAt - io.now() > refreshMarginMs;
 }
 
 function oauthOf(profile: Profile | undefined): OAuthCredential | undefined {
@@ -14,23 +14,41 @@ function oauthOf(profile: Profile | undefined): OAuthCredential | undefined {
 }
 
 /**
- * The access token of an OAuth profile, refreshed when it is about to expire.
+ * A token provider for a long-running command (such as `call --all`): it
+ * resolves the access token now, so a login problem surfaces before the first
+ * request, then returns the held token without disk I/O while it is fresh and
+ * refreshes under the lock only once it nears expiry.
+ */
+export async function createOAuthTokenProvider(
+  io: CliIo,
+  profileName: string,
+  credential: OAuthCredential
+): Promise<() => Promise<string>> {
+  let current = await freshCredential(io, profileName, credential);
+  return async () => {
+    if (!isFresh(io, current)) current = await freshCredential(io, profileName, current);
+    return current.accessToken;
+  };
+}
+
+/**
+ * The credential of an OAuth profile, refreshed when it is about to expire.
  * The server rotates the refresh token on every use and ends the whole login
  * when an old one comes back late, so the refresh runs under the profile
  * store's lock and re-reads the store first: a parallel command that already
  * refreshed is used, never raced.
  */
-export async function oauthAccessToken(io: CliIo, profileName: string, credential: OAuthCredential): Promise<string> {
-  if (isFresh(credential)) return credential.accessToken;
-  let accessToken = credential.accessToken;
+async function freshCredential(io: CliIo, profileName: string, credential: OAuthCredential): Promise<OAuthCredential> {
+  if (isFresh(io, credential)) return credential;
+  let fresh = credential;
   await updateProfiles(io, async (store) => {
     const profile = store.profiles[profileName];
     const current = oauthOf(profile);
     if (profile === undefined || current === undefined) {
-      throw new OAuthError('login_required', `Profile ${profileName} is no longer logged in. Run moreflow auth login --oauth --profile ${profileName}.`);
+      throw new OAuthError('login_required', `Profile ${profileName} is no longer logged in. Run moreflow auth login --profile ${profileName}.`);
     }
-    if (isFresh(current)) {
-      accessToken = current.accessToken;
+    if (isFresh(io, current)) {
+      fresh = current;
       return store;
     }
     let tokens: Awaited<ReturnType<typeof refreshTokens>>;
@@ -45,16 +63,13 @@ export async function oauthAccessToken(io: CliIo, profileName: string, credentia
       if (error instanceof OAuthError && error.code === 'invalid_grant') {
         throw new OAuthError(
           'login_required',
-          `The login of profile ${profileName} has expired or was revoked. Run moreflow auth login --oauth --profile ${profileName}.`
+          `The login of profile ${profileName} has expired or was revoked. Run moreflow auth login --profile ${profileName}.`
         );
       }
       throw error;
     }
-    accessToken = tokens.accessToken;
-    return {
-      ...store,
-      profiles: { ...store.profiles, [profileName]: { baseUrl: profile.baseUrl, oauth: { ...current, ...tokens } } }
-    };
+    fresh = { ...current, ...tokens };
+    return { ...store, profiles: { ...store.profiles, [profileName]: { ...profile, oauth: fresh } } };
   });
-  return accessToken;
+  return fresh;
 }

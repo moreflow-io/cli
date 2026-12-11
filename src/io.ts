@@ -1,4 +1,5 @@
 import type { FetchLike } from '@moreflow/api/transport';
+import type { StderrEvent } from './stderr-events.js';
 
 /**
  * Everything the CLI touches outside its own process memory. The binary binds
@@ -9,8 +10,8 @@ export interface CliIo {
   fetch: FetchLike;
   /** Writes one line to stdout: command results only. */
   out(line: string): void;
-  /** Writes one line to stderr: errors and notices only. */
-  err(line: string): void;
+  /** Writes one NDJSON line to stderr: a notice, or the error that ends a failed command. */
+  err(event: StderrEvent): void;
   /** Reads all of stdin; called only when a command names `-` as its input. */
   readStdin(): Promise<string>;
   /** Reads one UTF-8 file. */
@@ -27,8 +28,12 @@ export interface CliIo {
   platform: string;
   /** True when a person is typing at the terminal, so a secret can be asked for. */
   stdinIsTerminal: boolean;
-  /** Asks for a secret on the terminal without echoing it. */
+  /** Asks for a secret on the controlling terminal (never stderr) without echoing it. */
   promptSecret(question: string): Promise<string>;
+  /** The current time in epoch milliseconds. */
+  now(): number;
+  /** Resolves after `ms` milliseconds; tests resolve it at once. */
+  sleep(ms: number): Promise<void>;
 }
 
 /** A loopback listener for one browser login. */

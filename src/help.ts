@@ -1,118 +1,110 @@
-const overview = `moreflow: call the Moreflow operations API from a shell.
+import { type CliCommandSpec, type CliOptionSpec, cliCommandNames, cliSpec, findCliCommand } from './spec.js';
 
-Every capability of Moreflow is an operation with an id such as clients.list.
-Find one, read its contract, call it:
+const WIDTH = 78;
 
-  moreflow modules                         List the operation modules.
-  moreflow find <query> [--module <id>]    Search operations.
-  moreflow describe <operationId>          Input, examples, errors and safety of one operation.
-  moreflow call <operationId> [input]      Run an operation.
+/** Wraps text to the help width, indenting every line after the first by `hang`. */
+function wrap(text: string, indent: number, hang = indent): string {
+  const lines: string[] = [];
+  let line = '';
+  let prefix = ' '.repeat(indent);
+  for (const word of text.split(/\s+/u).filter(Boolean)) {
+    if (line && prefix.length + line.length + 1 + word.length > WIDTH) {
+      lines.push(prefix + line);
+      line = word;
+      prefix = ' '.repeat(hang);
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+  lines.push(prefix + line);
+  return lines.join('\n');
+}
 
-The input is one JSON object with the exact property names from describe:
-  moreflow call clients.list '{"limit":5}'
-  moreflow call clients.create @client.json
-  moreflow call clients.create - < client.json
+/** Two columns: the term padded to `column`, then the wrapped text. */
+function row(term: string, text: string, indent: number, column: number): string {
+  const head = `${' '.repeat(indent)}${term}`;
+  if (head.length + 2 > column) return `${head}\n${wrap(text, column)}`;
+  return head.padEnd(column) + wrap(text, column).trimStart();
+}
 
-Results are JSON on stdout. A failure is one JSON object on stderr with the
-API error, a "next" command when the API names a recovery, and a "hint".
+function columnFor(terms: readonly string[], indent: number): number {
+  return Math.min(indent + Math.max(...terms.map((term) => term.length)) + 2, 42);
+}
 
-Authentication:
-  moreflow auth login --oauth              Sign in through the browser; the person chooses what the CLI may do.
-  moreflow auth login                      Save an API token as a profile (asks for it, or reads stdin).
-  moreflow whoami                          The account and grant the credential acts as.
-Or set MOREFLOW_API_TOKEN for one shell. MOREFLOW_API_BASE_URL selects another
-environment (default https://api.moreflow.io).
+function optionRows(options: readonly CliOptionSpec[], detailed: boolean): string {
+  const column = columnFor(
+    options.map((option) => option.flag),
+    2
+  );
+  return options.map((option) => row(option.flag, detailed ? (option.detail ?? option.summary) : option.summary, 2, column)).join('\n');
+}
 
-Options for every command:
-  --profile <name>      The saved profile to use; overrides MOREFLOW_API_TOKEN.
-  --base-url <url>      Overrides MOREFLOW_API_BASE_URL and the profile's URL.
-  --timeout-ms <n>      Time limit per request (default 60000).
-  --max-retries <n>     Retries after a 429, a 5xx or a network failure (default 2).
-  --help, --version
+function renderOverview(): string {
+  const operations = cliSpec.commands.filter((command) => command.group === 'operations');
+  const opColumn = columnFor(
+    operations.map((command) => command.synopsis),
+    2
+  );
+  const authRows = [
+    ...cliSpec.authModes.filter((mode) => mode.id === 'oauth' || mode.id === 'api-token').map((mode) => ({ term: mode.usage, text: mode.summary })),
+    ...cliSpec.commands.filter((command) => command.name === 'whoami' || command.name === 'sandbox').map((command) => ({ term: command.synopsis, text: command.summary }))
+  ];
+  const authColumn = Math.max(opColumn, columnFor(authRows.map((entry) => entry.term), 2));
+  const globals = cliSpec.globalOptions.filter((option) => option.flag !== '--help' && option.flag !== '--version');
+  const exitCodes = cliSpec.exitCodes.map((exit) => `${exit.code} ${exit.short}`).join(', ');
+  return [
+    `${cliSpec.binary}: ${cliSpec.tagline}`,
+    '',
+    wrap('Every capability of Moreflow is an operation with an id such as clients.list. Find one, read its contract, call it:', 0),
+    '',
+    operations.map((command) => row(command.synopsis, command.summary, 2, Math.max(opColumn, authColumn))).join('\n'),
+    '',
+    'The input is one JSON object with the exact property names from describe:',
+    cliSpec.inputExamples.map((example) => `  ${example.command}`).join('\n'),
+    '',
+    wrap(
+      'Results are JSON on stdout. stderr is NDJSON: notices are {"type":"notice"}, and a failure ends with one {"type":"error"} object with the error (code, category, message), a "next" command when the API names a recovery, and a "hint".',
+      0
+    ),
+    '',
+    'Authentication:',
+    authRows.map((entry) => row(entry.term, entry.text, 2, authColumn)).join('\n'),
+    wrap(
+      `Or set MOREFLOW_API_TOKEN for one shell. MOREFLOW_API_BASE_URL selects another environment (default ${cliSpec.defaultBaseUrl}).`,
+      0
+    ),
+    '',
+    'Options for every command:',
+    optionRows(globals, false),
+    '  --help, --version',
+    '',
+    wrap(`Exit codes: ${exitCodes}.`, 0),
+    '',
+    `Run ${cliSpec.binary} <command> --help for one command.`
+  ].join('\n');
+}
 
-Exit codes: 0 ok, 1 internal, 2 usage, 3 unauthenticated, 4 permission denied,
-5 not found, 6 invalid argument, 7 failed precondition, 8 conflict,
-9 rate or quota limit, 10 unavailable.
+function renderCommand(command: CliCommandSpec): string {
+  const sections: string[] = [command.usage.join('\n'), command.description.map((paragraph) => wrap(paragraph, 0)).join('\n\n')];
+  if (command.subcommands.length > 0) {
+    const column = columnFor(
+      command.subcommands.map((subcommand) => subcommand.name),
+      2
+    );
+    sections.push(command.subcommands.map((subcommand) => row(subcommand.name, subcommand.detail, 2, column)).join('\n'));
+  }
+  if (command.options.length > 0) sections.push(`Options:\n${optionRows(command.options, true)}`);
+  for (const note of command.notes) sections.push(wrap(note, 0));
+  if (command.examples.length > 0) {
+    sections.push(`Examples:\n${command.examples.map((example) => `  ${example.command}`).join('\n')}`);
+  }
+  return sections.join('\n\n');
+}
 
-Run moreflow <command> --help for one command.`;
-
-const commands: Readonly<Record<string, string>> = {
-  call: `moreflow call <operationId> [input] [options]
-
-Runs one operation. input is a JSON object: inline, @file, or - for stdin.
-Omit it for an operation without required input.
-
-  --all                    For a list operation: follow nextCursor and print
-                           every item on its own line.
-  --max-items <n>          With --all: stop after n items.
-  --idempotency-key <key>  The key of this write. The CLI generates one per
-                           call; pass the key a failure reported to repeat that
-                           call without running the write twice.
-  --confirm                Approves a write that requires confirmation. Pass it
-                           only after the person you act for approved this
-                           exact change.
-  --approval-token <token> The token a CONFIRMATION_REQUIRED failure returned,
-                           once that approval was granted in Moreflow.
-
-Examples:
-  moreflow call clients.list '{"limit":5}'
-  moreflow call clients.list --all --max-items 200
-  moreflow call clients.create '{"firstName":"Ada","lastName":"Lovelace"}'`,
-  find: `moreflow find [query] [--module <id>] [--limit <n>]
-
-Searches the operations this credential can see, best match first. Without a
-query it lists them by id. Prints { items, nextCursor }; each item has the id,
-name, summary, kind and effect.
-
-Examples:
-  moreflow find send invoice
-  moreflow find --module clients --limit 100`,
-  modules: `moreflow modules
-
-Prints { modules: [...] }: every module id. Pass one to moreflow find --module.`,
-  describe: `moreflow describe <operationId> [--related] [--full]
-
-Prints the live contract of one operation: description, effect and whether it
-needs confirmation, the input JSON Schema, example inputs and declared errors
-with their recovery.
-
-  --related   Adds relatedOperations and nextOperations.
-  --full      The complete discovery document, including the output schema.`,
-  whoami: `moreflow whoami
-
-Asks the API which account and grant the current credential acts as, and
-prints { profile, tokenSource, baseUrl, caller }. Run it before a write when
-more than one token is in play.`,
-  auth: `moreflow auth login [--oauth [--no-browser]] [--profile <name>] [--base-url <url>]
-moreflow auth status
-moreflow auth use <profile>
-moreflow auth logout [--profile <name>]
-
-Saved credential profiles, kept in a file only you can read.
-
-  login --oauth   Signs in through the browser. The person signs in to
-           Moreflow, picks the account and business areas, and how much the
-           CLI may do without asking; writes beyond that wait for their
-           approval. The login refreshes itself. --no-browser only prints the
-           URL (on stderr), for a machine without a browser: the redirect
-           still returns to this machine.
-  login    Without --oauth: saves an API token. Reads it from the terminal
-           without echoing it, or from stdin:
-           printf %s "$TOKEN" | moreflow auth login.
-           Every credential is checked against the API before it is saved,
-           and its profile (default: default) becomes the active one.
-  status   Lists the profiles and the active one. Never prints a token.
-  use      Makes a saved profile the active one.
-  logout   Forgets a saved credential. A browser login is also ended on the
-           server; revoke an API token in Moreflow to end it.
-
-A command uses, in this order: --profile, MOREFLOW_API_TOKEN,
-MOREFLOW_PROFILE, the active profile.`
-};
-
-export const commandNames: readonly string[] = Object.keys(commands);
+export const commandNames: readonly string[] = cliCommandNames;
 
 /** The help text of one command, or the overview. */
 export function helpText(command: string | undefined): string {
-  return (command !== undefined ? commands[command] : undefined) ?? overview;
+  const spec = command === undefined ? undefined : findCliCommand(command);
+  return spec === undefined ? renderOverview() : renderCommand(spec);
 }

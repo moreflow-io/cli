@@ -12,7 +12,8 @@ const binPath = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   version: string;
   bin: Record<string, string>;
-  dependencies: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies: Record<string, string>;
 };
 
 type Received = { url: string | undefined; headers: IncomingMessage['headers']; body: string };
@@ -86,6 +87,8 @@ function runBin(args: string[], stdin?: string, env: Record<string, string> = { 
   });
 }
 
+const terminalStdin = "Object.defineProperty(process.stdin, 'isTTY', { value: true });";
+
 describe('@moreflow/cli package distribution', () => {
   it('ships an executable binary under the moreflow command', () => {
     expect(manifest.bin).toEqual({ moreflow: './dist/bin.js' });
@@ -93,11 +96,18 @@ describe('@moreflow/cli package distribution', () => {
     expect(statSync(binPath).mode & 0o111).not.toBe(0);
   });
 
-  it('keeps @moreflow/api a dependency instead of a second copy of the transport', () => {
-    expect(Object.keys(manifest.dependencies)).toEqual(['@moreflow/api']);
+  it('bundles the @moreflow/api transport so the package has no runtime dependencies', () => {
+    expect(manifest.dependencies ?? {}).toEqual({});
+    expect(manifest.devDependencies['@moreflow/api']).toBe('workspace:*');
     const bundle = readFileSync(binPath, 'utf8');
-    expect(bundle).toContain('from "@moreflow/api/transport"');
-    expect(bundle).not.toContain('class MoreflowOperationTransport');
+    expect(bundle).toContain('The API base URL is not a URL'); // a message only @moreflow/api/transport owns
+    const specifiers = [
+      ...bundle.matchAll(/\bfrom\s*["']([^"']+)["']/g),
+      ...bundle.matchAll(/\bimport\s*\(?\s*["']([^"']+)["']/g),
+      ...bundle.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g)
+    ].map((match) => match[1]);
+    expect(specifiers.length).toBeGreaterThan(0);
+    expect(specifiers.filter((specifier) => !specifier?.startsWith('node:'))).toEqual([]);
   });
 
   it('reports the version of the installed package', async () => {
@@ -131,7 +141,7 @@ describe('@moreflow/cli package distribution', () => {
   it('saves a piped token in a file only its owner can read, then calls with that profile', async () => {
     const configHome = mkdtempSync(join(tmpdir(), 'moreflow-cli-profiles-'));
     try {
-      const login = await runBin(['auth', 'login'], 'mfo_test_fixturetoken\n', { XDG_CONFIG_HOME: configHome });
+      const login = await runBin(['auth', 'login', '--with-token'], 'mfo_test_fixturetoken\n', { XDG_CONFIG_HOME: configHome });
       expect(login.stderr).toBe('');
       expect(login.code).toBe(0);
       expect(received.at(-1)?.url).toBe('/operations/operations.caller.get');
@@ -157,8 +167,10 @@ describe('@moreflow/cli package distribution', () => {
     const env = { XDG_CONFIG_HOME: configHome };
     const storePath = join(configHome, 'moreflow', 'config.json');
     try {
-      const login = spawn(process.execPath, [binPath, 'auth', 'login', '--oauth', '--no-browser'], {
-        env: { PATH: process.env.PATH, MOREFLOW_API_BASE_URL: baseUrl, ...env }
+      // The browser login runs at a terminal and opens the browser: the preload marks stdin as one, and a PATH
+      // without a browser opener leaves the URL on stderr for this test to follow (--no-browser is the device login).
+      const login = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(terminalStdin)}`, binPath, 'auth', 'login'], {
+        env: { PATH: configHome, MOREFLOW_API_BASE_URL: baseUrl, ...env }
       });
       let stdout = '';
       login.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));

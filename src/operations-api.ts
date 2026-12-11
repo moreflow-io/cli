@@ -1,14 +1,34 @@
-import { MoreflowOperationTransport } from '@moreflow/api/transport';
+import {
+  type ApiResponseMetadata,
+  MoreflowOperationTransport,
+  type OperationCallPolicy,
+  type OperationCursorPage
+} from '@moreflow/api/transport';
 import type { Connection } from './connection.js';
 import type { CliIo } from './io.js';
 
 const defaultTimeoutMs = 60_000;
+
+/**
+ * A call the CLI cannot classify carries an idempotency key (the caller's, or a generated one):
+ * the server deduplicates every write by it, so without a catalog a transient failure is still
+ * always safe to send again.
+ */
+const catalogFreePolicy: OperationCallPolicy = { idempotencyRequired: true, replaySafe: true, declaredErrors: [] };
+
+/** A read the CLI knows is read-only (meta-operations, cursor pages): no key, retried freely. */
+const readOnlyPolicy: OperationCallPolicy = { idempotencyRequired: false, replaySafe: true, declaredErrors: [] };
 
 export type ApiSettings = {
   /** Sent as the User-Agent, so the API can tell CLI traffic apart. */
   cliVersion: string;
   timeoutMs?: number | undefined;
   maxRetries?: number | undefined;
+  /**
+   * The client account a partner credential acts in (`--account` or
+   * `MOREFLOW_ACCOUNT_ID`), sent as the `x-moreflow-account-id` header.
+   */
+  targetAccountId?: string | undefined;
 };
 
 export type ApiCallOptions = {
@@ -16,12 +36,14 @@ export type ApiCallOptions = {
   idempotencyKey?: string | undefined;
   /** The token of an approved agent action, for the retry of an approval-gated write. */
   approvalToken?: string | undefined;
+  /** The operation is known to be read-only, so no idempotency key is generated for it. */
+  readOnly?: boolean | undefined;
 };
 
 export type ApiCallResult = {
   body: unknown;
-  /** The response headers: contract version and lifecycle (`Deprecation`, `Sunset`). */
-  headers: Headers;
+  /** The response metadata: request id, contract version, lifecycle (`deprecation`, `sunset`), rate limit. */
+  metadata: ApiResponseMetadata;
 };
 
 /**
@@ -31,40 +53,41 @@ export type ApiCallResult = {
  */
 export class OperationsApi {
   private readonly transport: MoreflowOperationTransport;
-  /** The headers of the latest response; a call that got no response leaves them empty. */
-  private lastHeaders = new Headers();
 
   constructor(io: CliIo, connection: Connection, settings: ApiSettings) {
     this.transport = new MoreflowOperationTransport({
       baseUrl: connection.baseUrl,
       ...(connection.token !== undefined ? { token: connection.token } : {}),
       headers: { 'user-agent': `moreflow-cli/${settings.cliVersion}` },
-      fetchImpl: async (input, init) => {
-        const response = await io.fetch(input, init);
-        this.lastHeaders = response.headers;
-        return response;
-      },
+      fetchImpl: io.fetch,
       timeoutMs: settings.timeoutMs ?? defaultTimeoutMs,
+      ...(settings.targetAccountId !== undefined ? { targetAccountId: settings.targetAccountId } : {}),
       ...(settings.maxRetries !== undefined ? { maxRetries: settings.maxRetries } : {})
     });
   }
 
   async call(operationId: string, input: Record<string, unknown>, options: ApiCallOptions = {}): Promise<ApiCallResult> {
-    this.lastHeaders = new Headers();
-    const body = await this.transport.callOperation(
+    return this.transport.callOperationWithMetadata(
       operationId,
       input,
-      // Every request carries an idempotency key (the caller's, or a generated one): the server
-      // ignores it on a read and deduplicates every write by it, so without a catalog a
-      // transient failure is still always safe to send again.
-      { idempotencyRequired: true, replaySafe: true, declaredErrors: [] },
+      options.readOnly === true ? readOnlyPolicy : catalogFreePolicy,
       {
         ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        ...(options.approvalToken !== undefined
-          ? { headers: { 'x-moreflow-agent-approval': options.approvalToken } }
-          : {})
+        approvalToken: options.approvalToken
       }
     );
-    return { body, headers: this.lastHeaders };
+  }
+
+  /** Every page of a cursor operation with its metadata; cursor pages are reads, sent without an idempotency key. */
+  iteratePages(
+    operationId: string,
+    input: Record<string, unknown>
+  ): AsyncGenerator<ApiCallResult & { body: OperationCursorPage }, void, undefined> {
+    return this.transport.iterateOperationPagesWithMetadata(operationId, input, readOnlyPolicy);
+  }
+
+  /** Every item of a cursor operation across all pages. */
+  iterate(operationId: string, input: Record<string, unknown>): AsyncGenerator<unknown, void, undefined> {
+    return this.transport.iterateOperation(operationId, input, readOnlyPolicy);
   }
 }

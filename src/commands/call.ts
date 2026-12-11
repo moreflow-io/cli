@@ -1,8 +1,16 @@
-import { createIdempotencyKey } from '@moreflow/api/transport';
-import type { CommandContext } from '../command-context.js';
+import { type ApiResponseMetadata, createIdempotencyKey, MoreflowApiErrorBase } from '@moreflow/api/transport';
+import { type CommandContext, ReportedApiFailure } from '../command-context.js';
 import { type ExitCode, exitCodes } from '../io.js';
+import { streamEveryItem } from '../cursor-pagination.js';
 import { readOperationInput } from '../operation-input.js';
+import { describeCommand } from '../suggested-command.js';
 import { CliUsageError } from '../usage-error.js';
+import {
+  ApprovalWaitStopped,
+  defaultApprovalTimeoutSeconds,
+  maxApprovalTimeoutSeconds,
+  waitForApprovalDecision
+} from './approval-wait.js';
 
 const help = 'moreflow call --help';
 
@@ -12,56 +20,53 @@ export type CallOptions = {
   confirm: boolean;
   idempotencyKey: string | undefined;
   approvalToken: string | undefined;
+  /** On an agent approval, wait for the person's decision and run the approved retry once. */
+  waitForApproval: boolean;
+  approvalTimeoutSeconds: number | undefined;
 };
 
-type CursorPage = { items: unknown[]; nextCursor: string | null };
-
-function isCursorPage(body: unknown): body is CursorPage {
-  if (typeof body !== 'object' || body === null) return false;
-  const page = body as { items?: unknown; nextCursor?: unknown };
-  return Array.isArray(page.items) && (page.nextCursor === null || typeof page.nextCursor === 'string');
+function noticeDeprecation(context: CommandContext, operationId: string, metadata: ApiResponseMetadata) {
+  if (metadata.deprecation === undefined) return;
+  const { sunset } = metadata;
+  context.io.err({
+    type: 'notice',
+    code: 'OPERATION_DEPRECATED',
+    message: `${operationId} is deprecated${sunset ? ` and stops working on ${sunset}` : ''}.`,
+    next: describeCommand(operationId, context.target)
+  });
 }
 
-function noticeDeprecation(context: CommandContext, operationId: string, headers: Headers) {
-  if (!headers.has('deprecation')) return;
-  const sunset = headers.get('sunset');
-  context.io.err(
-    JSON.stringify({
-      notice: {
-        code: 'OPERATION_DEPRECATED',
-        message: `${operationId} is deprecated${sunset ? ` and stops working on ${sunset}` : ''}.`
-      },
-      next: `moreflow describe ${operationId}`
-    })
-  );
+/** The agent approval a refused write carries, when it names its approval id. */
+function pendingAgentApproval(error: unknown) {
+  if (!(error instanceof ReportedApiFailure) || !(error.cause instanceof MoreflowApiErrorBase)) return undefined;
+  const approval = error.cause.agentApproval;
+  return approval?.approvalId !== undefined ? { ...approval, approvalId: approval.approvalId } : undefined;
 }
 
-/** Follows `nextCursor` and prints every item on its own line, so a long list streams. */
-async function callEveryPage(
+/**
+ * Sends the write; on CONFIRMATION_REQUIRED with an agent approval, waits for the person's decision
+ * and sends the approved retry exactly once with its approval token and the same idempotency key.
+ */
+async function sendWaitingForApproval(
   context: CommandContext,
-  operationId: string,
-  input: Record<string, unknown>,
-  maxItems: number | undefined
-): Promise<ExitCode> {
-  let cursor = typeof input.cursor === 'string' ? input.cursor : undefined;
-  let printed = 0;
-  for (;;) {
-    const pageInput = { ...input, ...(cursor !== undefined ? { cursor } : {}) };
-    const { body, headers } = await context.call(operationId, pageInput);
-    if (!isCursorPage(body)) {
-      throw new CliUsageError(
-        `${operationId} does not return pages ({ items, nextCursor }), so --all does not apply. Call it without --all.`,
-        help
-      );
+  send: (approvalToken: string | undefined) => ReturnType<CommandContext['call']>,
+  options: CallOptions,
+  retry: { operationId: string; input: Record<string, unknown>; idempotencyKey: string }
+) {
+  try {
+    return await send(options.approvalToken);
+  } catch (error) {
+    const approval = pendingAgentApproval(error);
+    if (!approval) throw error;
+    const outcome = await waitForApprovalDecision(
+      context,
+      approval,
+      options.approvalTimeoutSeconds ?? defaultApprovalTimeoutSeconds
+    );
+    if (outcome.kind === 'stopped') {
+      throw new ApprovalWaitStopped({ code: outcome.code, message: outcome.message, ...retry, approval, target: context.target });
     }
-    if (printed === 0) noticeDeprecation(context, operationId, headers);
-    for (const item of body.items) {
-      if (maxItems !== undefined && printed >= maxItems) return exitCodes.ok;
-      context.io.out(JSON.stringify(item));
-      printed += 1;
-    }
-    if (body.nextCursor === null) return exitCodes.ok;
-    cursor = body.nextCursor;
+    return send(approval.approvalToken);
   }
 }
 
@@ -90,21 +95,41 @@ export async function runCall(
     );
   }
   if (options.all) {
-    if (options.confirm || options.approvalToken !== undefined || options.idempotencyKey !== undefined) {
+    if (options.confirm || options.approvalToken !== undefined || options.idempotencyKey !== undefined || options.waitForApproval) {
       throw new CliUsageError('--all reads every page of a list and cannot be combined with write options.', help);
     }
-    return callEveryPage(context, operationId, input, options.maxItems);
+    return streamEveryItem(context, operationId, input, {
+      maxItems: options.maxItems,
+      help,
+      onFirstPage: (metadata) => noticeDeprecation(context, operationId, metadata)
+    });
   }
   if (options.maxItems !== undefined) throw new CliUsageError('--max-items applies only with --all.', help);
+  if (options.waitForApproval && options.approvalToken !== undefined) {
+    throw new CliUsageError(
+      '--approval-token retries an already-approved write; --wait-for-approval waits for a pending one. Pass one of them.',
+      help
+    );
+  }
+  if (options.approvalTimeoutSeconds !== undefined && !options.waitForApproval) {
+    throw new CliUsageError('--approval-timeout applies only with --wait-for-approval.', help);
+  }
+  if (options.approvalTimeoutSeconds !== undefined && options.approvalTimeoutSeconds > maxApprovalTimeoutSeconds) {
+    throw new CliUsageError(`--approval-timeout is at most ${maxApprovalTimeoutSeconds} seconds.`, help);
+  }
 
   const idempotencyKey = options.idempotencyKey ?? createIdempotencyKey();
-  const { body, headers } = await context.call(
-    operationId,
-    options.confirm ? { ...input, confirm: true } : input,
-    { idempotencyKey, ...(options.approvalToken !== undefined ? { approvalToken: options.approvalToken } : {}) },
-    input
-  );
-  noticeDeprecation(context, operationId, headers);
+  const send = (approvalToken: string | undefined) =>
+    context.call(
+      operationId,
+      options.confirm ? { ...input, confirm: true } : input,
+      { idempotencyKey, ...(approvalToken !== undefined ? { approvalToken } : {}) },
+      input
+    );
+  const { body, metadata } = options.waitForApproval
+    ? await sendWaitingForApproval(context, send, options, { operationId, input, idempotencyKey })
+    : await send(options.approvalToken);
+  noticeDeprecation(context, operationId, metadata);
   context.io.out(JSON.stringify(body ?? null));
   return exitCodes.ok;
 }

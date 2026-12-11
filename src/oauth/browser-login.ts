@@ -30,7 +30,7 @@ function timeout(): { expired: Promise<never>; cancel: () => void } {
 export async function loginWithBrowser(
   io: CliIo,
   baseUrl: string,
-  options: { cliVersion: string; openBrowser: boolean }
+  options: { cliVersion: string }
 ): Promise<OAuthCredential> {
   const server = await discoverAuthorizationServer(io, baseUrl);
   // One client per login: the server ends every refresh token of a client and user together
@@ -53,13 +53,13 @@ export async function loginWithBrowser(
       code_challenge: createHash('sha256').update(codeVerifier).digest('base64url'),
       code_challenge_method: 'S256'
     }).toString();
-    io.err(
-      JSON.stringify({
-        notice: { code: 'OAUTH_AUTHORIZE', message: 'Open this URL in a browser, sign in to Moreflow and approve the connection.' },
-        url: authorizationUrl.toString()
-      })
-    );
-    if (options.openBrowser) await io.openBrowser(authorizationUrl.toString());
+    io.err({
+      type: 'notice',
+      code: 'OAUTH_AUTHORIZE',
+      message: 'Open this URL in a browser, sign in to Moreflow and approve the connection.',
+      url: authorizationUrl.toString()
+    });
+    await io.openBrowser(authorizationUrl.toString());
 
     const callback = await Promise.race([listener.received, deadline.expired]);
     if (callback.get('state') !== state) {
@@ -76,6 +76,7 @@ export async function loginWithBrowser(
 
     const tokens = await exchangeAuthorizationCode(io, server, { oauthClientId, code, codeVerifier, redirectUri: listener.redirectUri });
     return {
+      grant: 'authorization_code',
       issuer: server.issuer,
       oauthClientId,
       tokenEndpoint: server.tokenEndpoint,
