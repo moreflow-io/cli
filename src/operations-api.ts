@@ -2,22 +2,22 @@ import {
   type ApiResponseMetadata,
   MoreflowOperationTransport,
   type OperationCallPolicy,
-  type OperationCursorPage
+  type OperationCursorPage,
 } from '@moreflow/api/transport';
 import type { Connection } from './connection.js';
 import type { CliIo } from './io.js';
 
-const defaultTimeoutMs = 60_000;
+export const defaultTimeoutMs = 60_000;
 
 /**
  * A call the CLI cannot classify carries an idempotency key (the caller's, or a generated one):
  * the server deduplicates every write by it, so without a catalog a transient failure is still
  * always safe to send again.
  */
-const catalogFreePolicy: OperationCallPolicy = { idempotencyRequired: true, replaySafe: true, declaredErrors: [] };
+const catalogFreePolicy: OperationCallPolicy = { idempotencyRequired: true, replaySafe: true };
 
 /** A read the CLI knows is read-only (meta-operations, cursor pages): no key, retried freely. */
-const readOnlyPolicy: OperationCallPolicy = { idempotencyRequired: false, replaySafe: true, declaredErrors: [] };
+const readOnlyPolicy: OperationCallPolicy = { idempotencyRequired: false, replaySafe: true };
 
 export type ApiSettings = {
   /** Sent as the User-Agent, so the API can tell CLI traffic apart. */
@@ -32,6 +32,7 @@ export type ApiSettings = {
 };
 
 export type ApiCallOptions = {
+  signal?: AbortSignal;
   /** One key per logical write; a retry with the same key replays the stored result. */
   idempotencyKey?: string | undefined;
   /** The token of an approved agent action, for the retry of an approval-gated write. */
@@ -62,18 +63,23 @@ export class OperationsApi {
       fetchImpl: io.fetch,
       timeoutMs: settings.timeoutMs ?? defaultTimeoutMs,
       ...(settings.targetAccountId !== undefined ? { targetAccountId: settings.targetAccountId } : {}),
-      ...(settings.maxRetries !== undefined ? { maxRetries: settings.maxRetries } : {})
+      ...(settings.maxRetries !== undefined ? { maxRetries: settings.maxRetries } : {}),
     });
   }
 
-  async call(operationId: string, input: Record<string, unknown>, options: ApiCallOptions = {}): Promise<ApiCallResult> {
+  async call(
+    operationId: string,
+    input: Record<string, unknown>,
+    options: ApiCallOptions = {}
+  ): Promise<ApiCallResult> {
     return this.transport.callOperationWithMetadata(
       operationId,
       input,
       options.readOnly === true ? readOnlyPolicy : catalogFreePolicy,
       {
         ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        approvalToken: options.approvalToken
+        ...(options.signal ? { signal: options.signal } : {}),
+        approvalToken: options.approvalToken,
       }
     );
   }

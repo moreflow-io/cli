@@ -1,0 +1,620 @@
+import type { ApiJsonValue, OperationInvoker, PublicApiOperationMetadata, RequestOptions } from '../client-core.js';
+import type { ApiOperationError, StandardApiErrorCode, BillingAiAutonomyBudgetGetOutput } from '../shared-types.generated.js';
+export type BillingContractMap = {
+    "billing.aiAutonomyBudget.get": {
+        input: Record<string, never>;
+        output: BillingAiAutonomyBudgetGetOutput;
+        error: ApiOperationError<StandardApiErrorCode>;
+    };
+    "billing.aiAutonomyBudget.update": {
+        input: {
+            currency?: "EUR" | undefined;
+            budgetCents: (number) | (null);
+        } & {
+            confirm?: true | undefined;
+        };
+        output: BillingAiAutonomyBudgetGetOutput;
+        error: ApiOperationError<StandardApiErrorCode | "CONFIRMATION_REQUIRED" | "INVALID_STATE" | "IDEMPOTENCY_KEY_REQUIRED">;
+    };
+    "billing.entitlements.get": {
+        input: {
+            capabilities?: Array<("power_dialer") | ("chatbot_support_mode")> | undefined;
+            usage?: Array<("email") | ("sms") | ("automation_runs") | ("ai_usage") | ("api_requests") | ("users") | ("chatbots") | ("sending_domains") | ("storage_bytes")> | undefined;
+            doses?: Array<("creative_images") | ("email_campaigns") | ("email_campaign_recipients") | ("power_dialer_sessions") | ("power_dialer_calls_per_session") | ("paywise_claims") | ("ads_recommendation_applies") | ("automation_scenarios") | ("chatbot_rag_sources") | ("flow_voice_minutes")> | undefined;
+            features?: Array<("client_portal") | ("installments") | ("dunning")> | undefined;
+        };
+        output: {
+            id: string;
+            pricingPlanId: (string) | (null);
+            tierSlug: (("base") | ("pro") | ("max") | ("enterprise")) | (null);
+            capabilities: Partial<Record<"power_dialer" | "chatbot_support_mode", {
+                allowed: boolean;
+                reason: (("plan_unresolved") | ("plan_inactive") | ("billing_onboarding_incomplete") | ("capability_not_included") | ("limit_reached") | ("ghost_only") | ("counter_unavailable")) | (null);
+                limit: (number) | (null);
+                current: (number) | (null);
+                remaining: (number) | (null);
+            }>>;
+            usage: Partial<Record<"email" | "sms" | "automation_runs" | "ai_usage" | "api_requests" | "users" | "chatbots" | "sending_domains" | "storage_bytes", {
+                allowed: boolean;
+                reason: (("plan_unresolved") | ("plan_inactive") | ("billing_onboarding_incomplete") | ("capability_not_included") | ("limit_reached") | ("ghost_only") | ("counter_unavailable")) | (null);
+                limit: (number) | (null);
+                current: (number) | (null);
+                remaining: (number) | (null);
+            }>>;
+            doses: Partial<Record<"creative_images" | "email_campaigns" | "email_campaign_recipients" | "power_dialer_sessions" | "power_dialer_calls_per_session" | "paywise_claims" | "ads_recommendation_applies" | "automation_scenarios" | "chatbot_rag_sources" | "flow_voice_minutes", {
+                allowed: boolean;
+                reason: (("plan_unresolved") | ("plan_inactive") | ("billing_onboarding_incomplete") | ("capability_not_included") | ("limit_reached") | ("ghost_only") | ("counter_unavailable")) | (null);
+                limit: (number) | (null);
+                current: (number) | (null);
+                remaining: (number) | (null);
+            }>>;
+            features: Partial<Record<"client_portal" | "installments" | "dunning", {
+                available: boolean;
+                reason: (("plan") | ("plan_unresolved") | ("plan_inactive") | ("billing_onboarding_incomplete")) | (null);
+                upgradeTo: ("base") | ("pro") | ("max") | ("enterprise");
+            }>>;
+        };
+        error: ApiOperationError<StandardApiErrorCode>;
+    };
+    "billing.usage.activity.list": {
+        input: {
+            include?: Array<"description"> | undefined;
+            periodOffset?: number | undefined;
+            category?: (("calls") | ("ai") | ("video_generation") | ("sms") | ("seo") | ("transcription") | ("extra_emails") | ("live_video") | ("outreach") | ("website_analytics")) | ("money") | undefined;
+            feature?: string | undefined;
+            trigger?: (string) | ("automatic") | ("unattributed") | undefined;
+            cursor?: string | undefined;
+            limit?: number | undefined;
+        };
+        output: {
+            items: Array<({
+                kind: "entry";
+                id: string;
+                currency: "EUR";
+                entryKind: ("credit_deposit") | ("credit_expiry") | ("top_up") | ("hold") | ("settle") | ("release") | ("charge") | ("adjustment");
+                occurredAt: string;
+                category: (("calls") | ("ai") | ("video_generation") | ("sms") | ("seo") | ("transcription") | ("extra_emails") | ("live_video") | ("outreach") | ("website_analytics")) | (null);
+                itemKey: (string) | (null);
+                quantity: (number) | (null);
+                amountMicroCents: number;
+                description: (string) | (null);
+                feature: (string) | (null);
+                trigger: (({
+                    kind: "member";
+                    userId: string;
+                    name: string;
+                }) | ({
+                    kind: "automatic";
+                }) | ({
+                    kind: "unattributed";
+                })) | (null);
+                subject: (({
+                    kind: "phone_call";
+                    callId: string;
+                    label: string;
+                    durationSeconds: (number) | (null);
+                }) | ({
+                    kind: "record";
+                    id: string;
+                })) | (null);
+            }) | ({
+                kind: "daily_group";
+                currency: "EUR";
+                date: string;
+                lastOccurredAt: string;
+                category: ("calls") | ("ai") | ("video_generation") | ("sms") | ("seo") | ("transcription") | ("extra_emails") | ("live_video") | ("outreach") | ("website_analytics");
+                feature: (string) | (null);
+                trigger: ({
+                    kind: "member";
+                    userId: string;
+                    name: string;
+                }) | ({
+                    kind: "automatic";
+                }) | ({
+                    kind: "unattributed";
+                });
+                uses: number;
+                amountMicroCents: number;
+            })>;
+            nextCursor: (string) | (null);
+        };
+        error: ApiOperationError<StandardApiErrorCode | "USAGE_BREAKDOWN_UNAVAILABLE" | "INVALID_CURSOR">;
+    };
+    "billing.usage.breakdown.get": {
+        input: {
+            periodOffset?: number | undefined;
+        };
+        output: {
+            id: string;
+            period: {
+                startAt: string;
+                endAt: string;
+                timezone: string;
+                offset: number;
+                current: boolean;
+            };
+            totals: {
+                currency: "EUR";
+                spentMicroCents: number;
+                fromCreditMicroCents: number;
+                fromTopUpMicroCents: number;
+            };
+            categories: Array<{
+                category: ("calls") | ("ai") | ("video_generation") | ("sms") | ("seo") | ("transcription") | ("extra_emails") | ("live_video") | ("outreach") | ("website_analytics");
+                currency: "EUR";
+                amountMicroCents: number;
+                quantity: number;
+                count: number;
+            }>;
+            daily: Array<{
+                date: string;
+                amounts: Record<"calls" | "ai" | "video_generation" | "sms" | "seo" | "transcription" | "extra_emails" | "live_video" | "outreach" | "website_analytics", number>;
+            }>;
+            forecast: ({
+                currency: "EUR";
+                projectedMicroCents: number;
+            }) | (null);
+            calls: {
+                byDestination: Array<{
+                    itemKey: string;
+                    currency: "EUR";
+                    minutes: number;
+                    amountMicroCents: number;
+                    count: number;
+                }>;
+                byTrigger: Array<{
+                    trigger: ({
+                        kind: "member";
+                        userId: string;
+                        name: string;
+                    }) | ({
+                        kind: "automatic";
+                    }) | ({
+                        kind: "unattributed";
+                    });
+                    currency: "EUR";
+                    amountMicroCents: number;
+                    quantity: number;
+                    count: number;
+                }>;
+            };
+            ai: {
+                byFeature: Array<{
+                    category: ("calls") | ("ai") | ("video_generation") | ("sms") | ("seo") | ("transcription") | ("extra_emails") | ("live_video") | ("outreach") | ("website_analytics");
+                    currency: "EUR";
+                    feature: (string) | (null);
+                    uses: number;
+                    amountMicroCents: number;
+                }>;
+                byTrigger: Array<{
+                    trigger: ({
+                        kind: "member";
+                        userId: string;
+                        name: string;
+                    }) | ({
+                        kind: "automatic";
+                    }) | ({
+                        kind: "unattributed";
+                    });
+                    currency: "EUR";
+                    amountMicroCents: number;
+                    quantity: number;
+                    count: number;
+                }>;
+            };
+            triggers: Array<{
+                trigger: ({
+                    kind: "member";
+                    userId: string;
+                    name: string;
+                }) | ({
+                    kind: "automatic";
+                }) | ({
+                    kind: "unattributed";
+                });
+                currency: "EUR";
+                amountMicroCents: number;
+                quantity: number;
+                count: number;
+            }>;
+            capabilities: {
+                canManageBilling: boolean;
+            };
+        };
+        error: ApiOperationError<StandardApiErrorCode | "USAGE_BREAKDOWN_UNAVAILABLE">;
+    };
+    "billing.wallet.entries.list": {
+        input: {
+            include?: Array<"description"> | undefined;
+            limit?: number | undefined;
+            cursor?: string | undefined;
+        };
+        output: {
+            items: Array<{
+                id: string;
+                currency: "EUR";
+                kind: ("credit_deposit") | ("credit_expiry") | ("top_up") | ("hold") | ("settle") | ("release") | ("charge") | ("adjustment");
+                occurredAt: string;
+                amountMicroCents: number;
+                creditMicroCents: number;
+                topUpMicroCents: number;
+                heldMicroCents: number;
+                itemKey: (string) | (null);
+                quantity: (number) | (null);
+                holdId: (string) | (null);
+                description: (string) | (null);
+            }>;
+            nextCursor: (string) | (null);
+        };
+        error: ApiOperationError<StandardApiErrorCode | "INVALID_CURSOR">;
+    };
+    "billing.wallet.get": {
+        input: Record<string, never>;
+        output: {
+            id: string;
+            currency: "EUR";
+            balanceMicroCents: number;
+            creditMicroCents: number;
+            topUpMicroCents: number;
+            heldMicroCents: number;
+            availableMicroCents: number;
+            topUpFailedAt: (string) | (null);
+            blocked: ({
+                code: ("WALLET_NOT_ENABLED") | ("WALLET_EMPTY") | ("WALLET_TOP_UP_FAILED") | ("WALLET_INSUFFICIENT_FUNDS") | ("WALLET_INVALID_AMOUNT") | ("WALLET_HOLD_NOT_FOUND") | ("WALLET_HOLD_CLOSED") | ("WALLET_SETTLEMENT_EXCEEDS_HOLD") | ("WALLET_NEGATIVE_NOT_ALLOWED") | ("WALLET_IDEMPOTENCY_CONFLICT") | ("USAGE_PRICE_NOT_CONFIGURED") | ("USAGE_PROVIDER_COST_UNKNOWN") | ("USAGE_FX_RATE_MISSING");
+                reason: ("trial_credit_used_up") | (null);
+                message: string;
+                recovery: ({
+                    operation: string;
+                    args: (Record<string, (string) | (number) | (boolean) | (null) | (Array<ApiJsonValue>) | (Record<string, ApiJsonValue>)>) | (null);
+                    requiredFields: Array<string>;
+                }) | (null);
+                context: Record<string, (number) | (string)>;
+            }) | (null);
+            capabilities: {
+                canManageBilling: boolean;
+            };
+        };
+        error: ApiOperationError<StandardApiErrorCode>;
+    };
+};
+export type BillingOperationId = keyof BillingContractMap;
+export declare const billingOperationIds: readonly ["billing.aiAutonomyBudget.get", "billing.aiAutonomyBudget.update", "billing.entitlements.get", "billing.usage.activity.list", "billing.usage.breakdown.get", "billing.wallet.entries.list", "billing.wallet.get"];
+export declare const billingOperationMetadata: Readonly<Record<BillingOperationId, PublicApiOperationMetadata>>;
+/** `client.billing` and `createBillingClient()`: methods named without the `billing` prefix. */
+export interface BillingModuleClient {
+    /**
+     * Get billing AI autonomy budget.
+     *
+     * Returns the monthly euro budget for proactive (autonomous) Flow work, whether one is configured,
+     * the allowed range and step, the current period's month-to-date autonomous spend and the
+     * remaining amount, plus canManage. Read-only; change it with billing.aiAutonomyBudget.update.
+     *
+     * Operation `billing.aiAutonomyBudget.get` (query, beta, contract v1).
+     *
+     * @example read autonomy budget
+     * ```ts
+     * await moreflow.billing.aiAutonomyBudgetGet({});
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    aiAutonomyBudgetGet(input?: BillingContractMap["billing.aiAutonomyBudget.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.aiAutonomyBudget.get"]['output']>;
+    /**
+     * Update billing AI autonomy budget.
+     *
+     * Sets the monthly EUR budget in cents that proactive Flow work may spend, within the limits
+     * billing.aiAutonomyBudget.get returns, or clears it with null. Only billing managers may change
+     * it; work the user starts directly is not capped by this budget.
+     *
+     * Operation `billing.aiAutonomyBudget.update` (mutation, beta, contract v3).
+     * Idempotent: the client sends a generated `Idempotency-Key` unless `options.idempotencyKey` is
+     * set, and its retries reuse that key.
+     * Set `confirm: true` only after explicit user confirmation when a prior call returned
+     * `CONFIRMATION_REQUIRED`.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `CONFIRMATION_REQUIRED`: The caller must explicitly confirm the requested side effect: an OAuth
+     *   agent connection gets details.approvalId, details.reviewUrl and details.approvalToken and
+     *   retries after a person approves; other callers retry with confirm: true after the user confirms.
+     *
+     * @example set monthly autonomy budget
+     * ```ts
+     * await moreflow.billing.aiAutonomyBudgetUpdate({
+     *   currency: "EUR",
+     *   budgetCents: 25000
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    aiAutonomyBudgetUpdate(input: BillingContractMap["billing.aiAutonomyBudget.update"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.aiAutonomyBudget.update"]['output']>;
+    /**
+     * Get billing entitlement.
+     *
+     * Returns capability, metered-usage and taste-model dose decisions. capabilities defaults to every
+     * capability key; usage, doses and features return {} unless their keys are listed in the input.
+     * Denials use the same reasons the enforcing mutations return as UPGRADE_REQUIRED, so a UI and an
+     * agent never disagree with the write path.
+     *
+     * Operation `billing.entitlements.get` (query, beta, contract v4).
+     *
+     * @example Can this account start a power dialer session and send another SMS?
+     * ```ts
+     * await moreflow.billing.entitlementsGet({
+     *   capabilities: [
+     *     "power_dialer"
+     *   ],
+     *   usage: [
+     *     "sms"
+     *   ]
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    entitlementsGet(input?: BillingContractMap["billing.entitlements.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.entitlements.get"]['output']>;
+    /**
+     * List billing usage activity.
+     *
+     * Returns one page of a billing period's wallet activity, newest first, selected by periodOffset
+     * (0 is the current period). Each charge says what it was for and who started it; top-ups and
+     * credits are included and many small AI uses are grouped into one row per day. Filter by
+     * category, feature or member. Entry descriptions are null unless include: ['description'].
+     *
+     * Operation `billing.usage.activity.list` (query, beta, contract v3).
+     * Cursor-paginated: `iterate("billing.usage.activity.list", input)` walks every page.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `USAGE_BREAKDOWN_UNAVAILABLE`: The usage activity read store is temporarily unavailable; retry
+     *   later. Recovery: `operations.discovery.get`.
+     * - `INVALID_CURSOR`: The cursor is malformed, expired, or was issued for a different query.
+     *   Recovery: `billing.usage.activity.list`.
+     *
+     * @example list usage activity
+     * ```ts
+     * await moreflow.billing.usageActivityList({
+     *   periodOffset: 0,
+     *   limit: 25
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    usageActivityList(input?: BillingContractMap["billing.usage.activity.list"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.usage.activity.list"]['output']>;
+    /**
+     * Get billing usage breakdown.
+     *
+     * Summarizes one billing period, selected by periodOffset (0 is the current period, in the account
+     * time zone): spend totals by category, a daily series, a period-end forecast, calls by
+     * destination and member, and AI, video and transcription usage by feature and trigger. Use
+     * billing.usage.activity.list for the individual entries.
+     *
+     * Operation `billing.usage.breakdown.get` (query, beta, contract v3).
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `USAGE_BREAKDOWN_UNAVAILABLE`: The usage breakdown read store is temporarily unavailable; retry
+     *   later. Recovery: `operations.discovery.get`.
+     *
+     * @example read current period usage breakdown
+     * ```ts
+     * await moreflow.billing.usageBreakdownGet({
+     *   periodOffset: 0
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    usageBreakdownGet(input?: BillingContractMap["billing.usage.breakdown.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.usage.breakdown.get"]['output']>;
+    /**
+     * List billing wallet entries.
+     *
+     * Returns one page of wallet ledger entries, newest first: monthly credits, top-ups, reservations,
+     * settlements and charges, each with its net amount and bucket. Descriptions are null unless
+     * include: ["description"]. Use billing.usage.activity.list for spend explained by feature and
+     * member.
+     *
+     * Operation `billing.wallet.entries.list` (query, beta, contract v3).
+     * Cursor-paginated: `iterate("billing.wallet.entries.list", input)` walks every page.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `INVALID_CURSOR`: The cursor is malformed, expired, or was issued for a different query.
+     *   Recovery: `billing.wallet.entries.list`.
+     *
+     * @example list wallet ledger entries
+     * ```ts
+     * await moreflow.billing.walletEntriesList({
+     *   limit: 25
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    walletEntriesList(input?: BillingContractMap["billing.wallet.entries.list"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.wallet.entries.list"]['output']>;
+    /**
+     * Get billing wallet.
+     *
+     * Returns the account wallet: available balance, the monthly included credit, top-ups, the amount
+     * reserved for running work, and whether paid actions are currently blocked with the recovery step
+     * to unblock them. Read-only; list the ledger with billing.wallet.entries.list.
+     *
+     * Operation `billing.wallet.get` (query, beta, contract v2).
+     *
+     * @example read account wallet
+     * ```ts
+     * await moreflow.billing.walletGet({});
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    walletGet(input?: BillingContractMap["billing.wallet.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.wallet.get"]['output']>;
+}
+/** The flat, module-prefixed methods `MoreflowApiClient` exposes for this module. */
+export interface BillingFlatMethods {
+    /**
+     * Get billing AI autonomy budget.
+     *
+     * Returns the monthly euro budget for proactive (autonomous) Flow work, whether one is configured,
+     * the allowed range and step, the current period's month-to-date autonomous spend and the
+     * remaining amount, plus canManage. Read-only; change it with billing.aiAutonomyBudget.update.
+     *
+     * Operation `billing.aiAutonomyBudget.get` (query, beta, contract v1).
+     *
+     * @example read autonomy budget
+     * ```ts
+     * await moreflow.billingAiAutonomyBudgetGet({});
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingAiAutonomyBudgetGet(input?: BillingContractMap["billing.aiAutonomyBudget.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.aiAutonomyBudget.get"]['output']>;
+    /**
+     * Update billing AI autonomy budget.
+     *
+     * Sets the monthly EUR budget in cents that proactive Flow work may spend, within the limits
+     * billing.aiAutonomyBudget.get returns, or clears it with null. Only billing managers may change
+     * it; work the user starts directly is not capped by this budget.
+     *
+     * Operation `billing.aiAutonomyBudget.update` (mutation, beta, contract v3).
+     * Idempotent: the client sends a generated `Idempotency-Key` unless `options.idempotencyKey` is
+     * set, and its retries reuse that key.
+     * Set `confirm: true` only after explicit user confirmation when a prior call returned
+     * `CONFIRMATION_REQUIRED`.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `CONFIRMATION_REQUIRED`: The caller must explicitly confirm the requested side effect: an OAuth
+     *   agent connection gets details.approvalId, details.reviewUrl and details.approvalToken and
+     *   retries after a person approves; other callers retry with confirm: true after the user confirms.
+     *
+     * @example set monthly autonomy budget
+     * ```ts
+     * await moreflow.billingAiAutonomyBudgetUpdate({
+     *   currency: "EUR",
+     *   budgetCents: 25000
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingAiAutonomyBudgetUpdate(input: BillingContractMap["billing.aiAutonomyBudget.update"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.aiAutonomyBudget.update"]['output']>;
+    /**
+     * Get billing entitlement.
+     *
+     * Returns capability, metered-usage and taste-model dose decisions. capabilities defaults to every
+     * capability key; usage, doses and features return {} unless their keys are listed in the input.
+     * Denials use the same reasons the enforcing mutations return as UPGRADE_REQUIRED, so a UI and an
+     * agent never disagree with the write path.
+     *
+     * Operation `billing.entitlements.get` (query, beta, contract v4).
+     *
+     * @example Can this account start a power dialer session and send another SMS?
+     * ```ts
+     * await moreflow.billingEntitlementsGet({
+     *   capabilities: [
+     *     "power_dialer"
+     *   ],
+     *   usage: [
+     *     "sms"
+     *   ]
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingEntitlementsGet(input?: BillingContractMap["billing.entitlements.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.entitlements.get"]['output']>;
+    /**
+     * List billing usage activity.
+     *
+     * Returns one page of a billing period's wallet activity, newest first, selected by periodOffset
+     * (0 is the current period). Each charge says what it was for and who started it; top-ups and
+     * credits are included and many small AI uses are grouped into one row per day. Filter by
+     * category, feature or member. Entry descriptions are null unless include: ['description'].
+     *
+     * Operation `billing.usage.activity.list` (query, beta, contract v3).
+     * Cursor-paginated: `iterate("billing.usage.activity.list", input)` walks every page.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `USAGE_BREAKDOWN_UNAVAILABLE`: The usage activity read store is temporarily unavailable; retry
+     *   later. Recovery: `operations.discovery.get`.
+     * - `INVALID_CURSOR`: The cursor is malformed, expired, or was issued for a different query.
+     *   Recovery: `billing.usage.activity.list`.
+     *
+     * @example list usage activity
+     * ```ts
+     * await moreflow.billingUsageActivityList({
+     *   periodOffset: 0,
+     *   limit: 25
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingUsageActivityList(input?: BillingContractMap["billing.usage.activity.list"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.usage.activity.list"]['output']>;
+    /**
+     * Get billing usage breakdown.
+     *
+     * Summarizes one billing period, selected by periodOffset (0 is the current period, in the account
+     * time zone): spend totals by category, a daily series, a period-end forecast, calls by
+     * destination and member, and AI, video and transcription usage by feature and trigger. Use
+     * billing.usage.activity.list for the individual entries.
+     *
+     * Operation `billing.usage.breakdown.get` (query, beta, contract v3).
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `USAGE_BREAKDOWN_UNAVAILABLE`: The usage breakdown read store is temporarily unavailable; retry
+     *   later. Recovery: `operations.discovery.get`.
+     *
+     * @example read current period usage breakdown
+     * ```ts
+     * await moreflow.billingUsageBreakdownGet({
+     *   periodOffset: 0
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingUsageBreakdownGet(input?: BillingContractMap["billing.usage.breakdown.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.usage.breakdown.get"]['output']>;
+    /**
+     * List billing wallet entries.
+     *
+     * Returns one page of wallet ledger entries, newest first: monthly credits, top-ups, reservations,
+     * settlements and charges, each with its net amount and bucket. Descriptions are null unless
+     * include: ["description"]. Use billing.usage.activity.list for spend explained by feature and
+     * member.
+     *
+     * Operation `billing.wallet.entries.list` (query, beta, contract v3).
+     * Cursor-paginated: `iterate("billing.wallet.entries.list", input)` walks every page.
+     *
+     * Operation-specific errors (the standard ones are in `publicApiOperationMetadata`):
+     * - `INVALID_CURSOR`: The cursor is malformed, expired, or was issued for a different query.
+     *   Recovery: `billing.wallet.entries.list`.
+     *
+     * @example list wallet ledger entries
+     * ```ts
+     * await moreflow.billingWalletEntriesList({
+     *   limit: 25
+     * });
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingWalletEntriesList(input?: BillingContractMap["billing.wallet.entries.list"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.wallet.entries.list"]['output']>;
+    /**
+     * Get billing wallet.
+     *
+     * Returns the account wallet: available balance, the monthly included credit, top-ups, the amount
+     * reserved for running work, and whether paid actions are currently blocked with the recovery step
+     * to unblock them. Read-only; list the ledger with billing.wallet.entries.list.
+     *
+     * Operation `billing.wallet.get` (query, beta, contract v2).
+     *
+     * @example read account wallet
+     * ```ts
+     * await moreflow.billingWalletGet({});
+     * ```
+     *
+     * @throws {MoreflowApiError} with a typed `code`, `category` and navigational `recovery`.
+     */
+    billingWalletGet(input?: BillingContractMap["billing.wallet.get"]['input'], options?: RequestOptions): Promise<BillingContractMap["billing.wallet.get"]['output']>;
+}
+export declare const billingMethodEntries: ReadonlyArray<readonly [method: string, operationId: BillingOperationId]>;
+export declare function createBillingModuleClient(invoker: OperationInvoker): BillingModuleClient;

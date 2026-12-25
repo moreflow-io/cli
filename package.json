@@ -1,6 +1,6 @@
 {
   "name": "@moreflow/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Command line client for the Moreflow operations API: find, describe and call any operation from a shell.",
   "license": "MIT",
   "repository": {
@@ -18,7 +18,7 @@
     "agents"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "type": "module",
   "files": [
@@ -31,21 +31,15 @@
     "moreflow": "./dist/bin.js"
   },
   "scripts": {
-    "build": "rm -rf dist && esbuild src/bin.ts --bundle --platform=node --format=esm --target=node20 --preserve-symlinks --outfile=dist/bin.js && chmod +x dist/bin.js",
-    "typecheck": "node ../../scripts/tsc-toolchain.mjs --singleThreaded --noEmit",
-    "test": "vitest run",
-    "prepublishOnly": "bun run build && bun run test"
+    "build": "node ./scripts/public-sdk/ensure-api-dist.mjs && rm -rf dist && esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --preserve-symlinks --minify-whitespace --outfile=dist/bin.js && chmod +x dist/bin.js"
   },
   "devDependencies": {
     "@moreflow/api": "workspace:*",
-    "@moreflow/operations-core": "workspace:*",
-    "@moreflow/operations-platform": "workspace:*",
-    "@moreflow/operations-sandbox-entry": "workspace:*",
-    "@moreflow/types": "workspace:*",
-    "@types/node": "26.6.6",
+    "@moreflow/sdk-internal": "workspace:*",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
-    "typescript": "7.0.2",
-    "vitest": "5.1.0"
+    "typescript": "npm:@tsc-rs/typescript@0.9.0",
+    "vitest": "5.1.2"
   },
   "publishConfig": {
     "access": "public"
@@ -53,8 +47,10 @@
   "moreflow": {
     "bundledDevDependencies": [
       "@moreflow/api",
-      "@moreflow/operations-sandbox-entry",
-      "@moreflow/types"
+      "@moreflow/sdk-internal"
     ]
-  }
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }

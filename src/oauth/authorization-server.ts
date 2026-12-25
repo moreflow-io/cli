@@ -72,7 +72,10 @@ async function request(io: CliIo, url: string, init: RequestInit = {}): Promise<
   try {
     return await io.fetch(url, { ...init, signal: AbortSignal.timeout(requestTimeoutMs) });
   } catch (cause) {
-    throw new OAuthError('network_error', `Could not reach ${url}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw new OAuthError(
+      'network_error',
+      `Could not reach ${url}: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
   }
 }
 
@@ -113,10 +116,50 @@ function required(record: Json, key: string, document: string): string {
   return value;
 }
 
+/**
+ * A safe OAuth authorization endpoint path: RFC 3986 pchar segments without shell
+ * metacharacters (`&`, `|`, `^`, `<`, `>`, backtick, or `%` outside `%XX`).
+ */
+const safeEndpointPath = /^(?:\/(?:[A-Za-z0-9\-._~!$'()*+,;=:@]|%[0-9A-Fa-f]{2})*)+$/u;
+
 /** An endpoint the metadata names must live on the issuer: the browser and the tokens go there. */
 function onIssuer(endpoint: string, issuer: string): string {
-  if (new URL(endpoint).origin !== new URL(issuer).origin) {
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new OAuthError('discovery_failed', `The OAuth endpoint ${endpoint} is not a valid URL.`);
+  }
+  if (parsed.origin !== new URL(issuer).origin) {
     throw new OAuthError('discovery_failed', `The OAuth endpoint ${endpoint} is not on the issuer ${issuer}.`);
+  }
+  return endpoint;
+}
+
+/**
+ * Authorization endpoints are handed to the OS browser opener with an OAuth query appended,
+ * so reject any pre-existing query/fragment or non-pchar / shell-metacharacter path.
+ */
+function safeAuthorizationEndpoint(endpoint: string, issuer: string): string {
+  onIssuer(endpoint, issuer);
+  const parsed = new URL(endpoint);
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new OAuthError('discovery_failed', `The authorization endpoint ${endpoint} must not include credentials.`);
+  }
+  if (parsed.search !== '' || endpoint.includes('?')) {
+    throw new OAuthError('discovery_failed', `The authorization endpoint ${endpoint} must not include a query.`);
+  }
+  if (parsed.hash !== '' || endpoint.includes('#')) {
+    throw new OAuthError('discovery_failed', `The authorization endpoint ${endpoint} must not include a fragment.`);
+  }
+  const schemeEnd = endpoint.indexOf('://');
+  const pathStart = schemeEnd === -1 ? -1 : endpoint.indexOf('/', schemeEnd + 3);
+  const rawPath = pathStart === -1 ? '/' : endpoint.slice(pathStart);
+  if (!safeEndpointPath.test(rawPath) || !safeEndpointPath.test(parsed.pathname)) {
+    throw new OAuthError(
+      'discovery_failed',
+      `The authorization endpoint ${endpoint} contains disallowed characters in its path.`
+    );
   }
   return endpoint;
 }
@@ -131,7 +174,8 @@ export async function discoverAuthorizationServer(io: CliIo, baseUrl: string): P
   const protectedResource = await metadata(io, resourceDocument);
   const resource = required(protectedResource, 'resource', resourceDocument);
   const issuer = stringsOf(protectedResource, 'authorization_servers')[0];
-  if (issuer === undefined) throw new OAuthError('discovery_failed', `${resourceDocument} names no authorization server.`);
+  if (issuer === undefined)
+    throw new OAuthError('discovery_failed', `${resourceDocument} names no authorization server.`);
   if (new URL(issuer).origin !== new URL(baseUrl).origin) {
     throw new OAuthError('discovery_failed', `${baseUrl} delegates login to ${issuer}, which is not the API itself.`);
   }
@@ -150,7 +194,10 @@ export async function discoverAuthorizationServer(io: CliIo, baseUrl: string): P
   const deviceAuthorizationEndpoint = stringOf(server, 'device_authorization_endpoint');
   return {
     issuer,
-    authorizationEndpoint: onIssuer(required(server, 'authorization_endpoint', serverDocument), issuer),
+    authorizationEndpoint: safeAuthorizationEndpoint(
+      required(server, 'authorization_endpoint', serverDocument),
+      issuer
+    ),
     deviceAuthorizationEndpoint:
       deviceAuthorizationEndpoint !== undefined ? onIssuer(deviceAuthorizationEndpoint, issuer) : undefined,
     tokenEndpoint: onIssuer(required(server, 'token_endpoint', serverDocument), issuer),
@@ -158,7 +205,7 @@ export async function discoverAuthorizationServer(io: CliIo, baseUrl: string): P
     revocationEndpoint: revocationEndpoint !== undefined ? onIssuer(revocationEndpoint, issuer) : undefined,
     grantTypesSupported: stringsOf(server, 'grant_types_supported'),
     scopes: stringsOf(server, 'scopes_supported'),
-    resource
+    resource,
   };
 }
 
@@ -180,8 +227,8 @@ export async function registerClient(io: CliIo, server: AuthorizationServer, cli
       token_endpoint_auth_method: 'none',
       application_type: 'native',
       grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code']
-    })
+      response_types: ['code'],
+    }),
   });
   const body = await readJson(response);
   const oauthClientId = stringOf(body, 'client_id');
@@ -198,7 +245,11 @@ export async function registerClient(io: CliIo, server: AuthorizationServer, cli
  * Registers the CLI as a public native client for the RFC 8628 device
  * authorization grant: no loopback listener and no redirect URIs.
  */
-export async function registerDeviceClient(io: CliIo, server: AuthorizationServer, cliVersion: string): Promise<string> {
+export async function registerDeviceClient(
+  io: CliIo,
+  server: AuthorizationServer,
+  cliVersion: string
+): Promise<string> {
   const response = await request(io, server.registrationEndpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -208,8 +259,8 @@ export async function registerDeviceClient(io: CliIo, server: AuthorizationServe
       software_version: cliVersion,
       token_endpoint_auth_method: 'none',
       application_type: 'native',
-      grant_types: [deviceCodeGrantType, 'refresh_token']
-    })
+      grant_types: [deviceCodeGrantType, 'refresh_token'],
+    }),
   });
   const body = await readJson(response);
   const oauthClientId = stringOf(body, 'client_id');
@@ -228,7 +279,10 @@ export async function requestDeviceAuthorization(
   input: { oauthClientId: string; scope: string }
 ): Promise<DeviceAuthorization> {
   if (server.deviceAuthorizationEndpoint === undefined) {
-    throw new OAuthError('unsupported_grant_type', `${server.issuer} does not advertise a device authorization endpoint.`);
+    throw new OAuthError(
+      'unsupported_grant_type',
+      `${server.issuer} does not advertise a device authorization endpoint.`
+    );
   }
   const response = await request(io, server.deviceAuthorizationEndpoint, {
     method: 'POST',
@@ -236,8 +290,8 @@ export async function requestDeviceAuthorization(
     body: new URLSearchParams({
       client_id: input.oauthClientId,
       scope: input.scope,
-      resource: server.resource
-    }).toString()
+      resource: server.resource,
+    }).toString(),
   });
   const body = await readJson(response);
   if (!response.ok) {
@@ -263,9 +317,11 @@ export async function requestDeviceAuthorization(
     userCode,
     verificationUri: browserUrl(verificationUri, 'verification_uri'),
     verificationUriComplete:
-      verificationUriComplete !== undefined ? browserUrl(verificationUriComplete, 'verification_uri_complete') : undefined,
+      verificationUriComplete !== undefined
+        ? browserUrl(verificationUriComplete, 'verification_uri_complete')
+        : undefined,
     expiresIn,
-    interval
+    interval,
   };
 }
 
@@ -275,10 +331,16 @@ function browserUrl(value: string, field: string): string {
   try {
     protocol = new URL(value).protocol;
   } catch {
-    throw new OAuthError('device_authorization_failed', `The device authorization endpoint returned a ${field} that is not a URL.`);
+    throw new OAuthError(
+      'device_authorization_failed',
+      `The device authorization endpoint returned a ${field} that is not a URL.`
+    );
   }
   if (protocol !== 'https:' && protocol !== 'http:') {
-    throw new OAuthError('device_authorization_failed', `The device authorization endpoint returned a ${field} that is not an http(s) URL.`);
+    throw new OAuthError(
+      'device_authorization_failed',
+      `The device authorization endpoint returned a ${field} that is not an http(s) URL.`
+    );
   }
   return value;
 }
@@ -291,7 +353,7 @@ export function pollDeviceToken(
   return tokenRequest(io, server.tokenEndpoint, {
     grant_type: deviceCodeGrantType,
     client_id: input.oauthClientId,
-    device_code: input.deviceCode
+    device_code: input.deviceCode,
   });
 }
 
@@ -299,7 +361,7 @@ async function tokenRequest(io: CliIo, tokenEndpoint: string, parameters: Record
   const response = await requestRetryingTransient(io, tokenEndpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: new URLSearchParams(parameters).toString()
+    body: new URLSearchParams(parameters).toString(),
   });
   const body = await readJson(response);
   if (!response.ok) {
@@ -331,7 +393,7 @@ export function exchangeAuthorizationCode(
     code: input.code,
     code_verifier: input.codeVerifier,
     // Must be the exact URI of the authorization request, port included.
-    redirect_uri: input.redirectUri
+    redirect_uri: input.redirectUri,
   });
 }
 
@@ -346,7 +408,7 @@ export function refreshTokens(
   return tokenRequest(io, input.tokenEndpoint, {
     grant_type: 'refresh_token',
     client_id: input.oauthClientId,
-    refresh_token: input.refreshToken
+    refresh_token: input.refreshToken,
   });
 }
 
@@ -361,8 +423,8 @@ export async function revokeRefreshToken(
     body: new URLSearchParams({
       token: input.refreshToken,
       token_type_hint: 'refresh_token',
-      client_id: input.oauthClientId
-    }).toString()
+      client_id: input.oauthClientId,
+    }).toString(),
   });
   return response.ok;
 }

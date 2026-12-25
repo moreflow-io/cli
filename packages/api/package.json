@@ -1,0 +1,335 @@
+{
+  "name": "@moreflow/api",
+  "version": "0.5.0",
+  "description": "Generated, typed ESM client for the Moreflow public operations API.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moreflow-io/api.git"
+  },
+  "homepage": "https://github.com/moreflow-io/api#readme",
+  "bugs": {
+    "url": "https://github.com/moreflow-io/api/issues"
+  },
+  "keywords": [
+    "moreflow",
+    "api",
+    "client",
+    "typescript",
+    "esm"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "transport": [
+        "./dist/transport.d.ts"
+      ],
+      "account": [
+        "./dist/entries/account.d.ts"
+      ],
+      "activities": [
+        "./dist/entries/activities.d.ts"
+      ],
+      "analytics": [
+        "./dist/entries/analytics.d.ts"
+      ],
+      "automations": [
+        "./dist/entries/automations.d.ts"
+      ],
+      "billing": [
+        "./dist/entries/billing.d.ts"
+      ],
+      "chatbots": [
+        "./dist/entries/chatbots.d.ts"
+      ],
+      "clients": [
+        "./dist/entries/clients.d.ts"
+      ],
+      "communications": [
+        "./dist/entries/communications.d.ts"
+      ],
+      "contracts": [
+        "./dist/entries/contracts.d.ts"
+      ],
+      "conversions": [
+        "./dist/entries/conversions.d.ts"
+      ],
+      "crm": [
+        "./dist/entries/crm.d.ts"
+      ],
+      "deals": [
+        "./dist/entries/deals.d.ts"
+      ],
+      "domains": [
+        "./dist/entries/domains.d.ts"
+      ],
+      "email": [
+        "./dist/entries/email.d.ts"
+      ],
+      "email-campaigns": [
+        "./dist/entries/email-campaigns.d.ts"
+      ],
+      "files": [
+        "./dist/entries/files.d.ts"
+      ],
+      "forms": [
+        "./dist/entries/forms.d.ts"
+      ],
+      "installments": [
+        "./dist/entries/installments.d.ts"
+      ],
+      "integrations": [
+        "./dist/entries/integrations.d.ts"
+      ],
+      "invoices": [
+        "./dist/entries/invoices.d.ts"
+      ],
+      "marketing": [
+        "./dist/entries/marketing.d.ts"
+      ],
+      "media": [
+        "./dist/entries/media.d.ts"
+      ],
+      "meetings": [
+        "./dist/entries/meetings.d.ts"
+      ],
+      "notifications": [
+        "./dist/entries/notifications.d.ts"
+      ],
+      "offers": [
+        "./dist/entries/offers.d.ts"
+      ],
+      "operations": [
+        "./dist/entries/operations.d.ts"
+      ],
+      "outreach": [
+        "./dist/entries/outreach.d.ts"
+      ],
+      "partners": [
+        "./dist/entries/partners.d.ts"
+      ],
+      "payments": [
+        "./dist/entries/payments.d.ts"
+      ],
+      "phone": [
+        "./dist/entries/phone.d.ts"
+      ],
+      "products": [
+        "./dist/entries/products.d.ts"
+      ],
+      "search": [
+        "./dist/entries/search.d.ts"
+      ],
+      "sites": [
+        "./dist/entries/sites.d.ts"
+      ],
+      "storage": [
+        "./dist/entries/storage.d.ts"
+      ],
+      "support": [
+        "./dist/entries/support.d.ts"
+      ],
+      "users": [
+        "./dist/entries/users.d.ts"
+      ],
+      "videos": [
+        "./dist/entries/videos.d.ts"
+      ],
+      "webhooks": [
+        "./dist/entries/webhooks.d.ts"
+      ]
+    }
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./transport": {
+      "types": "./dist/transport.d.ts",
+      "default": "./dist/transport.js"
+    },
+    "./account": {
+      "types": "./dist/entries/account.d.ts",
+      "default": "./dist/entries/account.js"
+    },
+    "./activities": {
+      "types": "./dist/entries/activities.d.ts",
+      "default": "./dist/entries/activities.js"
+    },
+    "./analytics": {
+      "types": "./dist/entries/analytics.d.ts",
+      "default": "./dist/entries/analytics.js"
+    },
+    "./automations": {
+      "types": "./dist/entries/automations.d.ts",
+      "default": "./dist/entries/automations.js"
+    },
+    "./billing": {
+      "types": "./dist/entries/billing.d.ts",
+      "default": "./dist/entries/billing.js"
+    },
+    "./chatbots": {
+      "types": "./dist/entries/chatbots.d.ts",
+      "default": "./dist/entries/chatbots.js"
+    },
+    "./clients": {
+      "types": "./dist/entries/clients.d.ts",
+      "default": "./dist/entries/clients.js"
+    },
+    "./communications": {
+      "types": "./dist/entries/communications.d.ts",
+      "default": "./dist/entries/communications.js"
+    },
+    "./contracts": {
+      "types": "./dist/entries/contracts.d.ts",
+      "default": "./dist/entries/contracts.js"
+    },
+    "./conversions": {
+      "types": "./dist/entries/conversions.d.ts",
+      "default": "./dist/entries/conversions.js"
+    },
+    "./crm": {
+      "types": "./dist/entries/crm.d.ts",
+      "default": "./dist/entries/crm.js"
+    },
+    "./deals": {
+      "types": "./dist/entries/deals.d.ts",
+      "default": "./dist/entries/deals.js"
+    },
+    "./domains": {
+      "types": "./dist/entries/domains.d.ts",
+      "default": "./dist/entries/domains.js"
+    },
+    "./email": {
+      "types": "./dist/entries/email.d.ts",
+      "default": "./dist/entries/email.js"
+    },
+    "./email-campaigns": {
+      "types": "./dist/entries/email-campaigns.d.ts",
+      "default": "./dist/entries/email-campaigns.js"
+    },
+    "./files": {
+      "types": "./dist/entries/files.d.ts",
+      "default": "./dist/entries/files.js"
+    },
+    "./forms": {
+      "types": "./dist/entries/forms.d.ts",
+      "default": "./dist/entries/forms.js"
+    },
+    "./installments": {
+      "types": "./dist/entries/installments.d.ts",
+      "default": "./dist/entries/installments.js"
+    },
+    "./integrations": {
+      "types": "./dist/entries/integrations.d.ts",
+      "default": "./dist/entries/integrations.js"
+    },
+    "./invoices": {
+      "types": "./dist/entries/invoices.d.ts",
+      "default": "./dist/entries/invoices.js"
+    },
+    "./marketing": {
+      "types": "./dist/entries/marketing.d.ts",
+      "default": "./dist/entries/marketing.js"
+    },
+    "./media": {
+      "types": "./dist/entries/media.d.ts",
+      "default": "./dist/entries/media.js"
+    },
+    "./meetings": {
+      "types": "./dist/entries/meetings.d.ts",
+      "default": "./dist/entries/meetings.js"
+    },
+    "./notifications": {
+      "types": "./dist/entries/notifications.d.ts",
+      "default": "./dist/entries/notifications.js"
+    },
+    "./offers": {
+      "types": "./dist/entries/offers.d.ts",
+      "default": "./dist/entries/offers.js"
+    },
+    "./operations": {
+      "types": "./dist/entries/operations.d.ts",
+      "default": "./dist/entries/operations.js"
+    },
+    "./outreach": {
+      "types": "./dist/entries/outreach.d.ts",
+      "default": "./dist/entries/outreach.js"
+    },
+    "./partners": {
+      "types": "./dist/entries/partners.d.ts",
+      "default": "./dist/entries/partners.js"
+    },
+    "./payments": {
+      "types": "./dist/entries/payments.d.ts",
+      "default": "./dist/entries/payments.js"
+    },
+    "./phone": {
+      "types": "./dist/entries/phone.d.ts",
+      "default": "./dist/entries/phone.js"
+    },
+    "./products": {
+      "types": "./dist/entries/products.d.ts",
+      "default": "./dist/entries/products.js"
+    },
+    "./search": {
+      "types": "./dist/entries/search.d.ts",
+      "default": "./dist/entries/search.js"
+    },
+    "./sites": {
+      "types": "./dist/entries/sites.d.ts",
+      "default": "./dist/entries/sites.js"
+    },
+    "./storage": {
+      "types": "./dist/entries/storage.d.ts",
+      "default": "./dist/entries/storage.js"
+    },
+    "./support": {
+      "types": "./dist/entries/support.d.ts",
+      "default": "./dist/entries/support.js"
+    },
+    "./users": {
+      "types": "./dist/entries/users.d.ts",
+      "default": "./dist/entries/users.js"
+    },
+    "./videos": {
+      "types": "./dist/entries/videos.d.ts",
+      "default": "./dist/entries/videos.js"
+    },
+    "./webhooks": {
+      "types": "./dist/entries/webhooks.d.ts",
+      "default": "./dist/entries/webhooks.js"
+    }
+  },
+  "devDependencies": {
+    "@moreflow/sdk-internal": "workspace:*"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "moreflow": {
+    "moduleSize": {
+      "exclude": [
+        "src/index.ts"
+      ]
+    },
+    "bundledDevDependencies": [
+      "@moreflow/sdk-internal"
+    ]
+  },
+  "dependencies": {}
+}

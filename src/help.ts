@@ -1,4 +1,10 @@
-import { type CliCommandSpec, type CliOptionSpec, cliCommandNames, cliSpec, findCliCommand } from './spec.js';
+import {
+  type CliCommandSpec,
+  type CliOptionSpec,
+  cliCommandNames,
+  cliSpec,
+  findCliCommand,
+} from '@moreflow/sdk-internal/cli-spec';
 
 const WIDTH = 78;
 
@@ -36,7 +42,9 @@ function optionRows(options: readonly CliOptionSpec[], detailed: boolean): strin
     options.map((option) => option.flag),
     2
   );
-  return options.map((option) => row(option.flag, detailed ? (option.detail ?? option.summary) : option.summary, 2, column)).join('\n');
+  return options
+    .map((option) => row(option.flag, detailed ? (option.detail ?? option.summary) : option.summary, 2, column))
+    .join('\n');
 }
 
 function renderOverview(): string {
@@ -46,16 +54,35 @@ function renderOverview(): string {
     2
   );
   const authRows = [
-    ...cliSpec.authModes.filter((mode) => mode.id === 'oauth' || mode.id === 'api-token').map((mode) => ({ term: mode.usage, text: mode.summary })),
-    ...cliSpec.commands.filter((command) => command.name === 'whoami' || command.name === 'sandbox').map((command) => ({ term: command.synopsis, text: command.summary }))
+    ...cliSpec.authModes
+      .filter((mode) => mode.id === 'oauth' || mode.id === 'api-token')
+      .map((mode) => ({ term: mode.usage, text: mode.summary })),
+    ...cliSpec.commands
+      .filter((command) => command.group === 'authentication' && command.name !== 'auth')
+      .map((command) => ({ term: command.synopsis, text: command.summary })),
   ];
-  const authColumn = Math.max(opColumn, columnFor(authRows.map((entry) => entry.term), 2));
+  const authColumn = Math.max(
+    opColumn,
+    columnFor(
+      authRows.map((entry) => entry.term),
+      2
+    )
+  );
   const globals = cliSpec.globalOptions.filter((option) => option.flag !== '--help' && option.flag !== '--version');
   const exitCodes = cliSpec.exitCodes.map((exit) => `${exit.code} ${exit.short}`).join(', ');
   return [
     `${cliSpec.binary}: ${cliSpec.tagline}`,
     '',
-    wrap('Every capability of Moreflow is an operation with an id such as clients.list. Find one, read its contract, call it:', 0),
+    'Before find or describe, choose one if you have no credentials:',
+    '  Sign in through a browser         moreflow auth login',
+    '  Sign in from a headless machine   moreflow auth login --no-browser',
+    '  Try demo data without signing up  moreflow sandbox start',
+    'Check the target with moreflow whoami, then run moreflow find "send invoice".',
+    '',
+    wrap(
+      'Every capability of Moreflow is an operation with an id such as clients.list. Find one, read its contract, call it:',
+      0
+    ),
     '',
     operations.map((command) => row(command.synopsis, command.summary, 2, Math.max(opColumn, authColumn))).join('\n'),
     '',
@@ -63,9 +90,11 @@ function renderOverview(): string {
     cliSpec.inputExamples.map((example) => `  ${example.command}`).join('\n'),
     '',
     wrap(
-      'Results are JSON on stdout. stderr is NDJSON: notices are {"type":"notice"}, and a failure ends with one {"type":"error"} object with the error (code, category, message), a "next" command when the API names a recovery, and a "hint".',
+      'Results default to compact JSON on stdout. Use --pretty for indented JSON or --table for lists. stderr is NDJSON: notices are {"type":"notice"}, and a failure ends with one {"type":"error"} object with the error (code, category, message), a "next" command for login or an API recovery, and a "hint".',
       0
     ),
+    '',
+    'Valid plans exit 0 by default. See moreflow plan --help for --check codes.',
     '',
     'Authentication:',
     authRows.map((entry) => row(entry.term, entry.text, 2, authColumn)).join('\n'),
@@ -80,18 +109,38 @@ function renderOverview(): string {
     '',
     wrap(`Exit codes: ${exitCodes}.`, 0),
     '',
-    `Run ${cliSpec.binary} <command> --help for one command.`
+    `Run ${cliSpec.binary} <command> --help for one command.`,
   ].join('\n');
 }
 
 function renderCommand(command: CliCommandSpec): string {
-  const sections: string[] = [command.usage.join('\n'), command.description.map((paragraph) => wrap(paragraph, 0)).join('\n\n')];
+  const sections: string[] = [
+    command.usage.join('\n'),
+    command.description.map((paragraph) => wrap(paragraph, 0)).join('\n\n'),
+  ];
+  if (command.name === 'find')
+    sections.push(
+      wrap(
+        'The first three search matches include inputHint.requiredInputs. Check summary, effect and reach. Run moreflow describe <operationId> for missing or incomplete hints and before writes.',
+        0
+      )
+    );
+  if (command.name === 'find' || command.name === 'describe') {
+    sections.push(
+      wrap(
+        'Sign in first with moreflow auth login (add --no-browser for device login), or run moreflow sandbox start for disposable demo data. Check the target with moreflow whoami.',
+        0
+      )
+    );
+  }
   if (command.subcommands.length > 0) {
     const column = columnFor(
       command.subcommands.map((subcommand) => subcommand.name),
       2
     );
-    sections.push(command.subcommands.map((subcommand) => row(subcommand.name, subcommand.detail, 2, column)).join('\n'));
+    sections.push(
+      command.subcommands.map((subcommand) => row(subcommand.name, subcommand.detail, 2, column)).join('\n')
+    );
   }
   if (command.options.length > 0) sections.push(`Options:\n${optionRows(command.options, true)}`);
   for (const note of command.notes) sections.push(wrap(note, 0));

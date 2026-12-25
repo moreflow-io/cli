@@ -1,10 +1,11 @@
+import type { ApiJsonValue } from '@moreflow/api/transport';
 import type { CliIo } from './io.js';
 import { CliUsageError } from './usage-error.js';
 
 const inputForms =
-  "Pass the input as one JSON object: inline ('{\"limit\":5}'), from a file (@input.json) or from stdin (-).";
+  'Pass the input as one JSON object: inline (\'{"limit":5}\'), from a file (@input.json) or from stdin (-).';
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
+function isJsonObject(value: unknown): value is Record<string, ApiJsonValue> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -31,7 +32,7 @@ export async function readOperationInput(
   argument: string | undefined,
   io: CliIo,
   helpCommand: string
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, ApiJsonValue>> {
   if (argument === undefined) return {};
   const text = await inputText(argument, io, helpCommand);
   if (text.trim().length === 0) return {};

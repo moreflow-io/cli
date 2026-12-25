@@ -42,7 +42,7 @@ export function openControllingTerminal(platform: string = process.platform): Te
     close: () => {
       ttyInput.destroy();
       ttyOutput.destroy();
-    }
+    },
   };
 }
 
@@ -55,7 +55,10 @@ export class PromptCancelledError extends Error {
 }
 
 /** Asks for a secret on the controlling terminal without echoing it. */
-export function promptSecret(question: string, openTerminal: () => Terminal = openControllingTerminal): Promise<string> {
+export function promptSecret(
+  question: string,
+  openTerminal: () => Terminal = openControllingTerminal
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let terminal: Terminal;
     try {

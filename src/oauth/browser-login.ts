@@ -1,7 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { CliIo } from '../io.js';
 import type { OAuthCredential } from '../profiles.js';
-import { discoverAuthorizationServer, exchangeAuthorizationCode, OAuthError, registerClient } from './authorization-server.js';
+import {
+  discoverAuthorizationServer,
+  exchangeAuthorizationCode,
+  OAuthError,
+  registerClient,
+} from './authorization-server.js';
 
 /** How long the person has to sign in and consent in the browser. */
 const authorizationTimeoutMs = 5 * 60_000;
@@ -14,7 +19,10 @@ function timeout(): { expired: Promise<never>; cancel: () => void } {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
-      () => reject(new OAuthError('authorization_timeout', 'No authorization arrived within five minutes. Run the login again.')),
+      () =>
+        reject(
+          new OAuthError('authorization_timeout', 'No authorization arrived within five minutes. Run the login again.')
+        ),
       authorizationTimeoutMs
     );
   });
@@ -38,7 +46,7 @@ export async function loginWithBrowser(
   const oauthClientId = await registerClient(io, server, options.cliVersion);
   const state = randomToken();
   const codeVerifier = randomToken();
-  const listener = await io.listenForCallback();
+  const listener = await io.listenForCallback(state);
   const deadline = timeout();
   try {
     const authorizationUrl = new URL(server.authorizationEndpoint);
@@ -51,37 +59,49 @@ export async function loginWithBrowser(
       resource: server.resource,
       state,
       code_challenge: createHash('sha256').update(codeVerifier).digest('base64url'),
-      code_challenge_method: 'S256'
+      code_challenge_method: 'S256',
     }).toString();
     io.err({
       type: 'notice',
       code: 'OAUTH_AUTHORIZE',
       message: 'Open this URL in a browser, sign in to Moreflow and approve the connection.',
-      url: authorizationUrl.toString()
+      url: authorizationUrl.toString(),
     });
     await io.openBrowser(authorizationUrl.toString());
 
     const callback = await Promise.race([listener.received, deadline.expired]);
     if (callback.get('state') !== state) {
-      throw new OAuthError('state_mismatch', 'The authorization response does not belong to this login. Run the login again.');
+      throw new OAuthError(
+        'state_mismatch',
+        'The authorization response does not belong to this login. Run the login again.'
+      );
     }
     const issuer = callback.get('iss');
     if (issuer !== null && issuer !== server.issuer) {
-      throw new OAuthError('issuer_mismatch', `The authorization response came from ${issuer}, not from ${server.issuer}.`);
+      throw new OAuthError(
+        'issuer_mismatch',
+        `The authorization response came from ${issuer}, not from ${server.issuer}.`
+      );
     }
     const error = callback.get('error');
-    if (error !== null) throw new OAuthError(error, callback.get('error_description') ?? 'The authorization was refused.');
+    if (error !== null)
+      throw new OAuthError(error, callback.get('error_description') ?? 'The authorization was refused.');
     const code = callback.get('code');
     if (code === null) throw new OAuthError('invalid_response', 'The authorization response carried no code.');
 
-    const tokens = await exchangeAuthorizationCode(io, server, { oauthClientId, code, codeVerifier, redirectUri: listener.redirectUri });
+    const tokens = await exchangeAuthorizationCode(io, server, {
+      oauthClientId,
+      code,
+      codeVerifier,
+      redirectUri: listener.redirectUri,
+    });
     return {
       grant: 'authorization_code',
       issuer: server.issuer,
       oauthClientId,
       tokenEndpoint: server.tokenEndpoint,
       ...(server.revocationEndpoint !== undefined ? { revocationEndpoint: server.revocationEndpoint } : {}),
-      ...tokens
+      ...tokens,
     };
   } finally {
     deadline.cancel();

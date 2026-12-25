@@ -3,12 +3,13 @@
  * syncs them between marker comments. `bun run check:cli-docs` fails when the
  * README differs from this rendering; `--write` regenerates it.
  */
-import { type CliOptionSpec, cliSpec } from './spec.js';
+import { type CliOptionSpec, cliSpec } from '@moreflow/sdk-internal/cli-spec';
 
 export const readmeSectionIds = ['commands', 'authentication', 'options', 'exit-codes'] as const;
 export type ReadmeSectionId = (typeof readmeSectionIds)[number];
 
-const beginMarker = (id: ReadmeSectionId): string => `<!-- cli-spec:begin ${id} (generated from src/spec.ts; run bun run check:cli-docs --write) -->`;
+const beginMarker = (id: ReadmeSectionId): string =>
+  `<!-- cli-spec:begin ${id} (generated from @moreflow/sdk-internal/cli-spec; run bun run check:cli-docs --write) -->`;
 const endMarker = (id: ReadmeSectionId): string => `<!-- cli-spec:end ${id} -->`;
 
 const code = (text: string): string => `\`${text.replaceAll('|', '\\|')}\``;
@@ -18,7 +19,7 @@ function table(header: readonly string[], rows: readonly (readonly string[])[]):
   return [
     `| ${header.join(' | ')} |`,
     `| ${header.map((title) => '-'.repeat(title.length)).join(' | ')} |`,
-    ...rows.map((columns) => `| ${columns.join(' | ')} |`)
+    ...rows.map((columns) => `| ${columns.join(' | ')} |`),
   ].join('\n');
 }
 
@@ -30,19 +31,25 @@ function renderCommands(): string {
 }
 
 function renderAuthentication(): string {
-  const order = cliSpec.credentialPrecedence.map((entry) => (entry.startsWith('the ') ? entry : code(entry))).join(', ');
+  const order = cliSpec.credentialPrecedence
+    .map((entry) => (entry.startsWith('the ') ? entry : code(entry)))
+    .join(', ');
   return [
     table(
       ['Mode', 'Use', 'Meaning'],
       cliSpec.authModes.map((mode) => [cell(mode.name), code(mode.usage), cell(mode.summary)])
     ),
     '',
-    `A command uses, in this order: ${order}.`
+    `A command uses, in this order: ${order}.`,
   ].join('\n');
 }
 
 function renderOptions(): string {
-  const rows: string[][] = cliSpec.globalOptions.map((option: CliOptionSpec) => [code(option.flag), 'all', cell(option.summary)]);
+  const rows: string[][] = cliSpec.globalOptions.map((option: CliOptionSpec) => [
+    code(option.flag),
+    'all',
+    cell(option.summary),
+  ]);
   for (const command of cliSpec.commands) {
     for (const option of command.options) {
       const subcommand = 'subcommand' in option ? option.subcommand : undefined;
@@ -64,7 +71,7 @@ const renderers: Readonly<Record<ReadmeSectionId, () => string>> = {
   commands: renderCommands,
   authentication: renderAuthentication,
   options: renderOptions,
-  'exit-codes': renderExitCodes
+  'exit-codes': renderExitCodes,
 };
 
 /** The generated body of one README section, without its markers. */
@@ -91,7 +98,12 @@ export function syncReadme(readme: string): ReadmeSyncResult {
     const end = endMarker(id);
     const start = content.indexOf(begin);
     const stop = content.indexOf(end);
-    if (start === -1 || stop < start || content.indexOf(begin, start + 1) !== -1 || content.indexOf(end, stop + 1) !== -1) {
+    if (
+      start === -1 ||
+      stop < start ||
+      content.indexOf(begin, start + 1) !== -1 ||
+      content.indexOf(end, stop + 1) !== -1
+    ) {
       missing.push(id);
       continue;
     }

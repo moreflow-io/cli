@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 
-function openerFor(platform: string, url: string): [command: string, args: string[]] {
+export function openerFor(platform: string, url: string): [command: string, args: string[]] {
   if (platform === 'darwin') return ['open', [url]];
-  // An empty title argument keeps `start` from reading the URL as the window title.
-  if (platform === 'win32') return ['cmd', ['/c', 'start', '', url]];
+  // Invoke url.dll directly rather than cmd.exe so query separators like `&` are never parsed by a shell.
+  if (platform === 'win32') return ['rundll32.exe', ['url.dll,FileProtocolHandler', url]];
   return ['xdg-open', [url]];
 }
 

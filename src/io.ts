@@ -16,6 +16,8 @@ export interface CliIo {
   readStdin(): Promise<string>;
   /** Reads one UTF-8 file. */
   readFile(path: string): Promise<string>;
+  /** POSIX mode bits, or undefined for a missing file. */
+  fileMode(path: string): Promise<number | undefined>;
   /** Creates the parent directory and replaces a file atomically with one that only its owner can read. */
   writePrivateFile(path: string, content: string): Promise<void>;
   /** Runs `action` while this process alone holds the lock of `path`. */
@@ -23,13 +25,15 @@ export interface CliIo {
   /** Opens a URL in the person's browser; does nothing when there is none. */
   openBrowser(url: string): Promise<void>;
   /** Listens on a loopback port for the redirect that ends a browser login. */
-  listenForCallback(): Promise<LoopbackCallback>;
+  listenForCallback(expectedState: string): Promise<LoopbackCallback>;
   homeDir: string;
   platform: string;
   /** True when a person is typing at the terminal, so a secret can be asked for. */
   stdinIsTerminal: boolean;
   /** Asks for a secret on the controlling terminal (never stderr) without echoing it. */
   promptSecret(question: string): Promise<string>;
+  /** Starts the lookup of the latest CLI version in a process that outlives this one; never throws. */
+  startUpdateLookup(): void;
   /** The current time in epoch milliseconds. */
   now(): number;
   /** Resolves after `ms` milliseconds; tests resolve it at once. */
@@ -57,7 +61,7 @@ export const exitCodes = {
   failedPrecondition: 7,
   conflict: 8,
   resourceExhausted: 9,
-  unavailable: 10
+  unavailable: 10,
 } as const;
 
 export type ExitCode = (typeof exitCodes)[keyof typeof exitCodes];

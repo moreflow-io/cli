@@ -39,7 +39,7 @@ export async function waitForApprovalDecision(
     type: 'notice',
     code: 'APPROVAL_WAITING',
     message: `Waiting up to ${timeoutSeconds}s for the person who connected this agent to approve it at ${where}.`,
-    approvalId: approval.approvalId
+    approvalId: approval.approvalId,
   });
   let delay = firstPollMs;
   for (;;) {
@@ -48,7 +48,7 @@ export async function waitForApprovalDecision(
       return {
         kind: 'stopped',
         code: 'APPROVAL_WAIT_TIMEOUT',
-        message: `The approval was not decided within ${timeoutSeconds}s. Run the command in hint to keep waiting on the same approval, or ask the person to review it at ${where}.`
+        message: `The approval was not decided within ${timeoutSeconds}s. Run the command in hint to keep waiting on the same approval, or ask the person to review it at ${where}.`,
       };
     }
     await context.io.sleep(Math.min(delay, remaining));
@@ -60,14 +60,15 @@ export async function waitForApprovalDecision(
       return {
         kind: 'stopped',
         code: 'APPROVAL_REJECTED',
-        message: 'The person who connected this agent rejected this action. Do not retry it; ask them what to change.'
+        message: 'The person who connected this agent rejected this action. Do not retry it; ask them what to change.',
       };
     }
     if (status === 'expired') {
       return {
         kind: 'stopped',
         code: 'APPROVAL_EXPIRED',
-        message: 'The approval expired before it was used. Run the command again without --idempotency-key to request a new approval.'
+        message:
+          'The approval expired before it was used. Run the command again without --idempotency-key to request a new approval.',
       };
     }
   }

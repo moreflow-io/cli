@@ -1,9 +1,15 @@
 import { MoreflowApiErrorBase, type OperationCursorPage } from '@moreflow/api/transport';
-import { apiFailureReport, type FailureReport } from './failure-output.js';
 import type { Connection } from './connection.js';
+import { apiFailureReport, type FailureReport } from './failure-output.js';
 import type { CliIo } from './io.js';
+import {
+  type ApiCallOptions,
+  type ApiCallResult,
+  type ApiSettings,
+  defaultTimeoutMs,
+  OperationsApi,
+} from './operations-api.js';
 import type { InvocationTarget } from './suggested-command.js';
-import { type ApiCallOptions, type ApiCallResult, type ApiSettings, OperationsApi } from './operations-api.js';
 
 /** An API failure with the report the CLI prints for it. */
 export class ReportedApiFailure extends Error {
@@ -22,12 +28,15 @@ export class CommandContext {
   readonly connection: Connection;
   /** The target flags passed on the command line, repeated in every suggested command. */
   readonly target: InvocationTarget;
+  /** Effective per-request timeout in milliseconds (`--timeout-ms` or default). */
+  readonly timeoutMs: number;
   private readonly api: OperationsApi;
 
   constructor(io: CliIo, connection: Connection, settings: ApiSettings, target: InvocationTarget = {}) {
     this.io = io;
     this.connection = connection;
     this.target = target;
+    this.timeoutMs = settings.timeoutMs ?? defaultTimeoutMs;
     this.api = new OperationsApi(io, connection, settings);
   }
 
@@ -83,7 +92,7 @@ export class CommandContext {
         idempotencyKey: options.idempotencyKey,
         hasToken: this.connection.token !== undefined,
         oauthProfile: this.connection.tokenSource === 'oauth_profile' ? this.connection.profile : undefined,
-        target: this.target
+        target: this.target,
       }),
       error
     );

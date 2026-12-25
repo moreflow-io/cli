@@ -1,28 +1,29 @@
-import { CommandContext } from '../command-context.js';
 import { productionApiBaseUrl } from '@moreflow/api/transport';
+import { CommandContext } from '../command-context.js';
 import {
+  type Connection,
   checkedAccountFlag,
   checkedBaseUrl,
   checkedConnection,
   checkedSavedAccount,
-  type Connection,
+  reportProfileShadow,
   resolveTargetAccount,
-  type TargetAccount
+  type TargetAccount,
 } from '../connection.js';
 import { type CliIo, type ExitCode, exitCodes } from '../io.js';
+import { callMetaOperation } from '../meta-operations.js';
 import { revokeRefreshToken } from '../oauth/authorization-server.js';
 import { loginWithBrowser } from '../oauth/browser-login.js';
 import { loginWithDeviceCode } from '../oauth/device-login.js';
-import { callMetaOperation } from '../meta-operations.js';
 import type { ApiSettings } from '../operations-api.js';
 import {
   checkedProfileName,
   defaultProfileName,
   loadProfiles,
   type Profile,
-  sandboxOf,
   profileStorePath,
-  updateProfiles
+  sandboxOf,
+  updateProfiles,
 } from '../profiles.js';
 import { CliUsageError } from '../usage-error.js';
 import { sandboxSummary } from './sandbox.js';
@@ -86,7 +87,7 @@ async function newCredential(
       : await loginWithBrowser(io, baseUrl, { cliVersion: settings.cliVersion });
     return {
       profile: { baseUrl, oauth, ...account },
-      connection: { baseUrl, token: oauth.accessToken, profile: name, tokenSource: 'oauth_profile' }
+      connection: { baseUrl, token: oauth.accessToken, profile: name, tokenSource: 'oauth_profile' },
     };
   }
   const token = await readToken(io);
@@ -96,7 +97,10 @@ async function newCredential(
 
 function checkLoginMode(io: CliIo, options: AuthOptions) {
   if (options.withToken && options.noBrowser) {
-    throw new CliUsageError('--no-browser applies to the browser login; --with-token saves an API token. Pass one of them.', help);
+    throw new CliUsageError(
+      '--no-browser applies to the browser login; --with-token saves an API token. Pass one of them.',
+      help
+    );
   }
   if (!io.stdinIsTerminal && !options.withToken && !options.noBrowser) {
     throw new CliUsageError(
@@ -111,7 +115,11 @@ function checkLoginMode(io: CliIo, options: AuthOptions) {
  * again to a saved profile keeps its API and target account unless a flag (or
  * MOREFLOW_API_BASE_URL) changes them; a sandbox profile is never logged in over.
  */
-async function loginTarget(io: CliIo, name: string, options: AuthOptions): Promise<{ baseUrl: string; targetAccount: TargetAccount | undefined }> {
+async function loginTarget(
+  io: CliIo,
+  name: string,
+  options: AuthOptions
+): Promise<{ baseUrl: string; targetAccount: TargetAccount | undefined }> {
   if (options.account !== undefined && options.clearAccount) {
     throw new CliUsageError('Pass either --account or --clear-account, not both.', help);
   }
@@ -140,7 +148,14 @@ async function login(io: CliIo, options: AuthOptions, settings: ApiSettings): Pr
   checkLoginMode(io, options);
   const name = checkedProfileName(options.profile ?? defaultProfileName);
   const { baseUrl, targetAccount } = await loginTarget(io, name, options);
-  const { profile, connection } = await newCredential(io, name, baseUrl, accountField(targetAccount?.id), options, settings);
+  const { profile, connection } = await newCredential(
+    io,
+    name,
+    baseUrl,
+    accountField(targetAccount?.id),
+    options,
+    settings
+  );
   const verifySettings = { ...settings, ...(targetAccount ? { targetAccountId: targetAccount.id } : {}) };
   const { body: caller } = await callMetaOperation(
     new CommandContext(io, { ...connection, targetAccount }, verifySettings),
@@ -159,7 +174,8 @@ async function status(io: CliIo, options: AuthOptions): Promise<ExitCode> {
   // The profile a command would use: MOREFLOW_API_TOKEN wins over the active profile unless it names --profile.
   const usedProfile =
     options.profile ?? (environmentToken ? undefined : io.env.MOREFLOW_PROFILE?.trim() || store.activeProfile);
-  const usedAccount = usedProfile !== undefined ? { profile: usedProfile, account: store.profiles[usedProfile]?.account } : undefined;
+  const usedAccount =
+    usedProfile !== undefined ? { profile: usedProfile, account: store.profiles[usedProfile]?.account } : undefined;
   io.out(
     JSON.stringify({
       activeProfile: store.activeProfile ?? null,
@@ -171,7 +187,7 @@ async function status(io: CliIo, options: AuthOptions): Promise<ExitCode> {
               name,
               baseUrl: profile.baseUrl,
               kind: profile.oauth.grant === 'device_code' ? 'device_code' : 'browser_login',
-              ...accountField(profile.account)
+              ...accountField(profile.account),
             }
           : {
               name,
@@ -179,10 +195,10 @@ async function status(io: CliIo, options: AuthOptions): Promise<ExitCode> {
               kind: 'api_token',
               ...(tokenPrefix(profile.token) !== undefined ? { tokenPrefix: tokenPrefix(profile.token) } : {}),
               ...accountField(profile.account),
-              ...(profile.sandbox !== undefined ? { sandbox: sandboxSummary(profile.sandbox, io.now()) } : {})
+              ...(profile.sandbox !== undefined ? { sandbox: sandboxSummary(profile.sandbox, io.now()) } : {}),
             }
       ),
-      path: profileStorePath(io)
+      path: profileStorePath(io),
     })
   );
   return exitCodes.ok;
@@ -206,7 +222,7 @@ async function use(io: CliIo, name: string | undefined, options: AuthOptions): P
     saved = next;
     return { activeProfile: name, profiles: { ...store.profiles, [name]: { ...credential, ...accountField(next) } } };
   });
-  io.out(JSON.stringify({ activeProfile: name, account: saved ?? null }));
+  io.out(JSON.stringify({ activeProfile: name, account: saved ?? null, ...reportProfileShadow(io, name) }));
   return exitCodes.ok;
 }
 
@@ -220,7 +236,10 @@ async function logout(io: CliIo, options: AuthOptions): Promise<ExitCode> {
     const name = options.profile ?? store.activeProfile;
     const profile = name !== undefined ? store.profiles[name] : undefined;
     if (name === undefined || profile === undefined) {
-      throw new CliUsageError(name === undefined ? 'There is no active profile to remove.' : `There is no profile ${name}.`, help);
+      throw new CliUsageError(
+        name === undefined ? 'There is no active profile to remove.' : `There is no profile ${name}.`,
+        help
+      );
     }
     removed = { name, profile };
     const { [name]: _removed, ...profiles } = store.profiles;
@@ -246,7 +265,7 @@ const actionFlags: Readonly<Record<string, readonly string[]>> = {
   login: ['--profile', '--base-url', '--account', '--clear-account', '--with-token', '--no-browser'],
   status: ['--profile', '--account'],
   use: ['--account', '--clear-account'],
-  logout: ['--profile']
+  logout: ['--profile'],
 };
 
 function refuseInapplicableFlags(action: string | undefined, options: AuthOptions) {
@@ -258,7 +277,7 @@ function refuseInapplicableFlags(action: string | undefined, options: AuthOption
     '--account': options.account !== undefined,
     '--clear-account': options.clearAccount,
     '--with-token': options.withToken,
-    '--no-browser': options.noBrowser
+    '--no-browser': options.noBrowser,
   };
   const refused = Object.keys(given).filter((flag) => given[flag] && !accepted.includes(flag));
   if (refused.length > 0) {
@@ -305,7 +324,7 @@ export async function runWhoami(context: CommandContext, positionals: readonly s
       baseUrl: context.connection.baseUrl,
       targetAccount: targetAccountOutput(context.connection.targetAccount),
       ...(sandbox !== undefined ? { sandbox: sandboxSummary(sandbox, context.io.now()) } : {}),
-      caller: caller ?? null
+      caller: caller ?? null,
     })
   );
   return exitCodes.ok;

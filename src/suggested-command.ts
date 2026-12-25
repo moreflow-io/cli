@@ -13,7 +13,7 @@ export function shellQuote(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`;
 }
 
-function targetFlags(target: InvocationTarget): string {
+export function targetFlags(target: InvocationTarget): string {
   const flags: string[] = [];
   if (target.profile !== undefined) flags.push(`--profile ${shellQuote(target.profile)}`);
   if (target.account !== undefined) flags.push(`--account ${shellQuote(target.account)}`);
@@ -24,6 +24,11 @@ function targetFlags(target: InvocationTarget): string {
 /** The command that describes an operation. */
 export function describeCommand(operationId: string, target: InvocationTarget): string {
   return `moreflow describe ${operationId}${targetFlags(target)}`;
+}
+
+/** The command that searches the operations. */
+export function findCommand(query: string, target: InvocationTarget): string {
+  return `moreflow find ${shellQuote(query)}${targetFlags(target)}`;
 }
 
 /** The command that calls an operation with an input. */

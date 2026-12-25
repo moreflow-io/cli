@@ -1,31 +1,24 @@
-import type { PublicApiContractMap } from '@moreflow/api';
 import type { OperationCursorPage } from '@moreflow/api/transport';
 import type { AgentTrialCreateInput, AgentTrialCreateOutput } from '@moreflow/operations-sandbox-entry/agent-trial';
 import type { CommandContext } from './command-context.js';
+import type { CliMetaContracts } from './meta-contracts.generated.js';
 import type { ApiCallResult } from './operations-api.js';
 
-/**
- * The operations the CLI itself interprets. Their input and output types come, type-only, from
- * the `@moreflow/api` contract map, which `check:public-api-client` regenerates from the backend
- * registry, so an incompatible backend contract change fails the CLI typecheck.
- */
-export type MetaOperationId =
-  | 'operations.discovery.list'
-  | 'operations.discovery.get'
-  | 'operations.modules.list'
-  | 'operations.caller.get'
-  | 'agent.approvals.get';
+/** CLI reads are typed from the HTTP snapshots independently of SDK module selection. */
+export type MetaOperationId = Exclude<keyof CliMetaContracts, MetaMutationId>;
 
-export type MetaInput<Id extends MetaOperationId> = PublicApiContractMap[Id]['input'];
-export type MetaOutput<Id extends MetaOperationId> = PublicApiContractMap[Id]['output'];
+export type MetaInput<Id extends MetaOperationId> = CliMetaContracts[Id]['input'];
+export type MetaOutput<Id extends MetaOperationId> = CliMetaContracts[Id]['output'];
 
 /** The meta-operations `find`, `modules` and `--all` page through. */
 export type PagedMetaOperationId = 'operations.discovery.list' | 'operations.modules.list';
 
 // Compile-time guard: `--all` reads { items, nextCursor } from every paged meta-operation.
-const pagedContractsArePages: { [Id in PagedMetaOperationId]: MetaOutput<Id> extends OperationCursorPage ? true : never } = {
+const pagedContractsArePages: {
+  [Id in PagedMetaOperationId]: MetaOutput<Id> extends OperationCursorPage ? true : never;
+} = {
   'operations.discovery.list': true,
-  'operations.modules.list': true
+  'operations.modules.list': true,
 };
 void pagedContractsArePages;
 
@@ -42,13 +35,13 @@ export async function callMetaOperation<Id extends MetaOperationId>(
 }
 
 /**
- * The writes `moreflow sandbox` sends. sandbox.agentTrial.create has no public API surface, so its
+ * Storage and sandbox writes. sandbox.agentTrial.create has no public API surface, so its
  * types come, type-only, from the backend schemas in `@moreflow/operations-sandbox-entry`; the
  * delete contract comes from the generated public contract map. Nothing of either is bundled.
  */
-type MetaMutationContracts = {
+type MetaMutationContracts = Pick<CliMetaContracts, Extract<keyof CliMetaContracts, `storage.${string}`>> & {
   'sandbox.agentTrial.create': { input: AgentTrialCreateInput; output: AgentTrialCreateOutput };
-  'sandbox.agentTrial.delete': Pick<PublicApiContractMap['sandbox.agentTrial.delete'], 'input' | 'output'>;
+  'sandbox.agentTrial.delete': CliMetaContracts['sandbox.agentTrial.delete'];
 };
 
 export type MetaMutationId = keyof MetaMutationContracts;

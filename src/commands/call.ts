@@ -1,21 +1,25 @@
 import { type ApiResponseMetadata, createIdempotencyKey, MoreflowApiErrorBase } from '@moreflow/api/transport';
 import { type CommandContext, ReportedApiFailure } from '../command-context.js';
-import { type ExitCode, exitCodes } from '../io.js';
 import { streamEveryItem } from '../cursor-pagination.js';
+import { type ExitCode, exitCodes } from '../io.js';
 import { readOperationInput } from '../operation-input.js';
-import { describeCommand } from '../suggested-command.js';
+import { type ResultOptions, withResultOutput } from '../result-output.js';
+import { callCommand, describeCommand } from '../suggested-command.js';
 import { CliUsageError } from '../usage-error.js';
 import {
   ApprovalWaitStopped,
   defaultApprovalTimeoutSeconds,
   maxApprovalTimeoutSeconds,
-  waitForApprovalDecision
+  waitForApprovalDecision,
 } from './approval-wait.js';
 
 const help = 'moreflow call --help';
 
-export type CallOptions = {
+export type CallOptions = ResultOptions & {
+  meta: boolean;
   all: boolean;
+  wait: boolean;
+  cursor: string | undefined;
   maxItems: number | undefined;
   confirm: boolean;
   idempotencyKey: string | undefined;
@@ -32,7 +36,7 @@ function noticeDeprecation(context: CommandContext, operationId: string, metadat
     type: 'notice',
     code: 'OPERATION_DEPRECATED',
     message: `${operationId} is deprecated${sunset ? ` and stops working on ${sunset}` : ''}.`,
-    next: describeCommand(operationId, context.target)
+    next: describeCommand(operationId, context.target),
   });
 }
 
@@ -40,6 +44,7 @@ function noticeDeprecation(context: CommandContext, operationId: string, metadat
 function pendingAgentApproval(error: unknown) {
   if (!(error instanceof ReportedApiFailure) || !(error.cause instanceof MoreflowApiErrorBase)) return undefined;
   const approval = error.cause.agentApproval;
+  if (approval?.state && approval.state !== 'pending') return undefined;
   return approval?.approvalId !== undefined ? { ...approval, approvalId: approval.approvalId } : undefined;
 }
 
@@ -57,14 +62,20 @@ async function sendWaitingForApproval(
     return await send(options.approvalToken);
   } catch (error) {
     const approval = pendingAgentApproval(error);
-    if (!approval) throw error;
+    if (!approval || (approval.idempotencyKey && approval.idempotencyKey !== retry.idempotencyKey)) throw error;
     const outcome = await waitForApprovalDecision(
       context,
       approval,
       options.approvalTimeoutSeconds ?? defaultApprovalTimeoutSeconds
     );
     if (outcome.kind === 'stopped') {
-      throw new ApprovalWaitStopped({ code: outcome.code, message: outcome.message, ...retry, approval, target: context.target });
+      throw new ApprovalWaitStopped({
+        code: outcome.code,
+        message: outcome.message,
+        ...retry,
+        approval,
+        target: context.target,
+      });
     }
     return send(approval.approvalToken);
   }
@@ -94,15 +105,31 @@ export async function runCall(
       help
     );
   }
+  if (options.cursor !== undefined) {
+    if (!options.all) throw new CliUsageError('--cursor applies only with --all.', help);
+    if (Object.hasOwn(input, 'cursor'))
+      throw new CliUsageError('Supply cursor in the input or via --cursor, once.', help);
+    input.cursor = options.cursor;
+  }
   if (options.all) {
-    if (options.confirm || options.approvalToken !== undefined || options.idempotencyKey !== undefined || options.waitForApproval) {
+    if (options.wait) throw new CliUsageError('--wait cannot be combined with --all.', help);
+    if (options.meta) throw new CliUsageError('--meta requires a single response. Omit --all.', help);
+    if (
+      options.confirm ||
+      options.approvalToken !== undefined ||
+      options.idempotencyKey !== undefined ||
+      options.waitForApproval
+    ) {
       throw new CliUsageError('--all reads every page of a list and cannot be combined with write options.', help);
     }
-    return streamEveryItem(context, operationId, input, {
-      maxItems: options.maxItems,
-      help,
-      onFirstPage: (metadata) => noticeDeprecation(context, operationId, metadata)
-    });
+    return withResultOutput(context.io, options, help, (write) =>
+      streamEveryItem(context, operationId, input, {
+        write,
+        maxItems: options.maxItems,
+        help,
+        onFirstPage: (metadata) => noticeDeprecation(context, operationId, metadata),
+      })
+    );
   }
   if (options.maxItems !== undefined) throw new CliUsageError('--max-items applies only with --all.', help);
   if (options.waitForApproval && options.approvalToken !== undefined) {
@@ -126,10 +153,63 @@ export async function runCall(
       { idempotencyKey, ...(approvalToken !== undefined ? { approvalToken } : {}) },
       input
     );
-  const { body, metadata } = options.waitForApproval
-    ? await sendWaitingForApproval(context, send, options, { operationId, input, idempotencyKey })
-    : await send(options.approvalToken);
-  noticeDeprecation(context, operationId, metadata);
-  context.io.out(JSON.stringify(body ?? null));
-  return exitCodes.ok;
+  return withResultOutput(context.io, options, help, async (write) => {
+    const { body, metadata } = options.waitForApproval
+      ? await sendWaitingForApproval(context, send, options, { operationId, input, idempotencyKey })
+      : await send(options.approvalToken);
+    noticeDeprecation(context, operationId, metadata);
+    if (metadata.simulated) {
+      context.io.err({
+        type: 'notice',
+        code: 'OPERATION_SIMULATED',
+        message: 'Simulated operation. No external effect occurred.',
+        simulatedEffectId: metadata.simulatedEffectId,
+      });
+    }
+    if (metadata.idempotencyReplayed) {
+      context.io.err({
+        type: 'notice',
+        code: 'OPERATION_REPLAYED',
+        message: 'Stored result returned. The operation did not run again.',
+      });
+    }
+    const finalResult = options.wait ? await waitForJob(context, { body, metadata }) : { body, metadata };
+    await write(options.meta ? finalResult : finalResult.body);
+    return exitCodes.ok;
+  });
+}
+
+/** Pin the first read. Later responses can update status and cadence but never redirect polling. */
+async function waitForJob(context: CommandContext, initial: { body: unknown; metadata: ApiResponseMetadata }) {
+  const job = initial.metadata.jobFollowUp;
+  if (!job) return initial;
+  const deadline = context.io.now() + 30_000;
+  let latest = initial;
+  let progress = job;
+  while (!job.terminalStatuses.includes(progress.status)) {
+    const remaining = deadline - context.io.now();
+    if (remaining <= 0) break;
+    await context.io.sleep(Math.min(progress.pollAfterMs, remaining));
+    const budget = deadline - context.io.now();
+    if (budget <= 0) break;
+    const signal = AbortSignal.timeout(budget);
+    try {
+      latest = await context.call(job.operationId, job.input, { readOnly: true, signal });
+    } catch (error) {
+      if (signal.aborted) break;
+      throw error;
+    }
+    if (!latest.metadata.jobFollowUp) return latest;
+    progress = latest.metadata.jobFollowUp;
+  }
+  if (!job.terminalStatuses.includes(progress.status)) {
+    const target = { ...context.target, account: context.connection.targetAccount?.id ?? job.targetAccountId };
+    context.io.err({
+      type: 'notice',
+      code: 'JOB_WAIT_TIMEOUT',
+      message: 'The job was still active at the last read. Resume with the same status query.',
+      next: callCommand(job.operationId, job.input, target) + ' --wait',
+    });
+  }
+  return latest;
 }

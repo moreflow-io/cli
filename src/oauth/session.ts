@@ -45,7 +45,10 @@ async function freshCredential(io: CliIo, profileName: string, credential: OAuth
     const profile = store.profiles[profileName];
     const current = oauthOf(profile);
     if (profile === undefined || current === undefined) {
-      throw new OAuthError('login_required', `Profile ${profileName} is no longer logged in. Run moreflow auth login --profile ${profileName}.`);
+      throw new OAuthError(
+        'login_required',
+        `Profile ${profileName} is no longer logged in. Run moreflow auth login --profile ${profileName}.`
+      );
     }
     if (isFresh(io, current)) {
       fresh = current;

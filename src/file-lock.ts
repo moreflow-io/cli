@@ -10,7 +10,10 @@ function isErrno(error: unknown, code: string): boolean {
 }
 
 async function removeIfStale(lockPath: string): Promise<void> {
-  const modified = await stat(lockPath).then((entry) => entry.mtimeMs, () => undefined);
+  const modified = await stat(lockPath).then(
+    (entry) => entry.mtimeMs,
+    () => undefined
+  );
   if (modified !== undefined && Date.now() - modified > staleAfterMs) await unlink(lockPath).catch(() => undefined);
 }
 
@@ -29,7 +32,8 @@ export async function withFileLock<Result>(path: string, action: () => Promise<R
       break;
     } catch (error) {
       if (!isErrno(error, 'EEXIST')) throw error;
-      if (Date.now() - startedAt > giveUpAfterMs) throw new Error(`Could not lock ${path}: ${lockPath} is held by another process.`);
+      if (Date.now() - startedAt > giveUpAfterMs)
+        throw new Error(`Could not lock ${path}: ${lockPath} is held by another process.`);
       await removeIfStale(lockPath);
       await new Promise((resolve) => setTimeout(resolve, 25 + Math.random() * 50));
     }

@@ -6,8 +6,9 @@ const closingPage =
   '<!doctype html><meta charset="utf-8"><title>Moreflow CLI</title><p>The Moreflow CLI received the response. You can close this tab and return to the terminal.</p>';
 
 /** Listens on 127.0.0.1, on a port the operating system picks, for the redirect that ends a browser login. */
-export function listenForCallback(): Promise<LoopbackCallback> {
+export function listenForCallback(expectedState: string): Promise<LoopbackCallback> {
   return new Promise((resolve, reject) => {
+    let settled = false;
     let deliver: (query: URLSearchParams) => void = () => undefined;
     const received = new Promise<URLSearchParams>((settle) => {
       deliver = settle;
@@ -18,6 +19,12 @@ export function listenForCallback(): Promise<LoopbackCallback> {
         response.writeHead(404).end();
         return;
       }
+      if (settled || url.searchParams.get('state') !== expectedState) {
+        response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        response.end('Invalid or unexpected authorization state.');
+        return;
+      }
+      settled = true;
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(closingPage);
       deliver(url.searchParams);
@@ -32,7 +39,7 @@ export function listenForCallback(): Promise<LoopbackCallback> {
           new Promise<void>((closed) => {
             server.close(() => closed());
             server.closeAllConnections();
-          })
+          }),
       });
     });
   });

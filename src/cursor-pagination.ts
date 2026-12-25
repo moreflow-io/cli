@@ -1,9 +1,12 @@
 import { type ApiResponseMetadata, MoreflowApiErrorBase } from '@moreflow/api/transport';
 import { type CommandContext, ReportedApiFailure } from './command-context.js';
+import { paginationFailureReport } from './failure-output.js';
 import { type ExitCode, exitCodes } from './io.js';
+import type { WriteResult } from './result-output.js';
 import { CliUsageError } from './usage-error.js';
 
 export type StreamItemsOptions = {
+  write: WriteResult;
   maxItems: number | undefined;
   /** The `--help` hint a usage failure points to. */
   help: string;
@@ -21,6 +24,7 @@ export async function streamEveryItem(
   input: Record<string, unknown>,
   options: StreamItemsOptions
 ): Promise<ExitCode> {
+  let lastCursor: string | null | undefined;
   let printed = 0;
   let firstPage = true;
   try {
@@ -28,12 +32,20 @@ export async function streamEveryItem(
       if (firstPage) options.onFirstPage?.(metadata);
       firstPage = false;
       for (const item of body.items) {
-        if (options.maxItems !== undefined && printed >= options.maxItems) return exitCodes.ok;
-        context.io.out(JSON.stringify(item));
+        await options.write(item);
         printed += 1;
+        if (options.maxItems !== undefined && printed >= options.maxItems) return exitCodes.ok;
       }
+      lastCursor = body.nextCursor;
     }
   } catch (error) {
+    if (lastCursor && error instanceof ReportedApiFailure) {
+      const remaining = options.maxItems === undefined ? undefined : options.maxItems - printed;
+      throw new ReportedApiFailure(
+        paginationFailureReport(error.report, operationId, input, context.target, lastCursor, remaining),
+        error.cause
+      );
+    }
     const notPaginated =
       error instanceof ReportedApiFailure &&
       error.cause instanceof MoreflowApiErrorBase &&
